@@ -718,6 +718,31 @@ int main()
         model.stamp = 8;
         CHECK(!BaseMatches(id, model));
     }
+    // Kernels kit: the host table. The compat build and the signed NVIDIA 310.9.16 are both hosts of a Base pack, with their
+    // own container tables; a pack names exactly one of them, and only the compat build hosts the shipped sets.
+    {
+        const HostImage* compat = FindHostImage(276271104, 1790318716, 0);
+        const HostImage* stock = FindHostImage(266530816, 1790318716, 266450371);
+        CHECK(compat && stock && compat != stock);
+        CHECK(compat->shippedSets && !stock->shippedSets);
+        CHECK(compat->sites[0].target == 0x0fe2f000 && compat->sites[0].size == 0x272c20);
+        CHECK(compat->sites[6].target == 0x10756940 && compat->sites[6].size == 0x218d8);
+        CHECK(stock->sites[0].target == 0x1106d0 && stock->sites[0].size == 0xcd7f8);
+        CHECK(stock->sites[6].target == 0x45f280 && stock->sites[6].size == 0x112c0);
+        for (int k = 0; k < 7; k++)
+            CHECK(compat->sites[k].target != stock->sites[k].target && compat->sites[k].size != stock->sites[k].size);
+        CHECK(!FindHostImage(276271104, 1790318716, 266450371)); // the checksum is part of the identity
+        CHECK(!FindHostImage(266530816, 1790318717, 266450371));
+        CHECK(!FindHostImage(1, 2, 3));
+        // what the kit writes for each (kit_core.h SetText) names that image
+        const std::string stockPack = "format=1\nname=Base\nhost_kernels=1\nbase_size_of_image=266530816\n"
+                                      "base_time_date_stamp=1790318716\nbase_checksum=266450371\n";
+        const std::string compatPack = "format=1\nname=Base\nhost_kernels=1\nbase_size_of_image=276271104\n"
+                                       "base_time_date_stamp=1790318716\nbase_checksum=0\n";
+        CHECK(HostMatchesBase(*stock, ParseBaseId(stockPack)) && !HostMatchesBase(*compat, ParseBaseId(stockPack)));
+        CHECK(HostMatchesBase(*compat, ParseBaseId(compatPack)) && !HostMatchesBase(*stock, ParseBaseId(compatPack)));
+        CHECK(!HostMatchesBase(*stock, ParseBaseId("format=1\nname=Base\n"))); // no identity lines: refused
+    }
     // G8: the DLL's containers are checked by CRC32 before any is spliced
     {
         std::string text = "format=1\n";

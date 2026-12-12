@@ -8,3 +8,5 @@ OptiScaler/shaders/dlssnr/superior/precompile_vk/*
 OptiScaler/dlssnr/ModelTapKernel.h
 OptiScaler/dlssnr/ModelTapData.h
 OptiScaler/dlssnr/engine_nvfp4/wilsjo/**
+tools/nr_kernels_kit/third_party/**
+tools/nr_kernels_kit/reference/**

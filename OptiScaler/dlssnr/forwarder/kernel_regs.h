@@ -806,6 +806,66 @@ inline bool BaseMatches(const BaseId& pack, const BaseId& model)
     return pack.size == model.size && pack.stamp == model.stamp && pack.checksum == model.checksum;
 }
 
+// The model DLLs a host_kernels set can run on: what the forwarder reads from the loaded module's PE header, and where
+// that DLL keeps its 7 kernel containers (RVA, size as the registration is given it). The `lea` sites of the model's
+// own code are the same in all of them. The ShortFuse compat FP16 build is also the base of the shipped sets (V7, V8,
+// ...); the signed NVIDIA build is accepted for Base only, its container table is its own (checked 2026-12-12: only the
+// architecture gate and the 7 container displacements differ in code, modules 0-6 hold the same sm_120 code).
+struct HostSite
+{
+    unsigned target;
+    unsigned long long size;
+};
+
+struct HostImage
+{
+    const char* label;
+    unsigned long long sizeOfImage, stamp, checksum;
+    bool shippedSets; // the shipped sets (module files of their own) were made for this build
+    HostSite sites[7];
+};
+
+inline constexpr HostImage kHostImages[] = {
+    { "ShortFuse compat FP16",
+      276271104ull,
+      1790318716ull,
+      0ull,
+      true,
+      { { 0x0fe2f000, 0x272c20 },
+        { 0x100a1c20, 0x184418 },
+        { 0x10226040, 0x14e518 },
+        { 0x10374560, 0x162f80 },
+        { 0x104d74e0, 0x125440 },
+        { 0x105fc920, 0x15a018 },
+        { 0x10756940, 0x0218d8 } } },
+    { "signed NVIDIA 310.9.16",
+      266530816ull,
+      1790318716ull,
+      266450371ull,
+      false,
+      { { 0x1106d0, 0xcd7f8 },
+        { 0x1dded0, 0x87fe8 },
+        { 0x265ec0, 0x7ba60 },
+        { 0x2e1920, 0x8f450 },
+        { 0x370d70, 0x69c20 },
+        { 0x3da990, 0x848f0 },
+        { 0x45f280, 0x112c0 } } },
+};
+
+inline const HostImage* FindHostImage(unsigned long long size, unsigned long long stamp, unsigned long long checksum)
+{
+    for (const HostImage& h : kHostImages)
+        if (h.sizeOfImage == size && h.stamp == stamp && h.checksum == checksum)
+            return &h;
+    return nullptr;
+}
+
+// The pack's base_* lines name exactly this image
+inline bool HostMatchesBase(const HostImage& host, const BaseId& pack)
+{
+    return pack.known && pack.size == host.sizeOfImage && pack.stamp == host.stamp && pack.checksum == host.checksum;
+}
+
 // container.<module>=<CRC32 hex> lines of a host_kernels set: the model DLL's own containers, checked before any of
 // them is spliced. True when all seven are there.
 inline bool ParseContainerCrcs(std::string_view text, unsigned (&crc)[7])
