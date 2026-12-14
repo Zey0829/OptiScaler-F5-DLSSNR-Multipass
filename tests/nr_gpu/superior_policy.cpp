@@ -493,8 +493,26 @@ int main() {
             in.srUnavailable = true;
             require(DirectSrDecision(in) == DirectSrWhy::SrUnavailable && !DirectSrWanted(in));
             in.srUnavailable = false;
+            // A failed Direct creation is latched by the caller: the decision then says why and no Direct generation is built.
+            in.createFailed = true;
+            require(DirectSrDecision(in) == DirectSrWhy::CreateFailed && !DirectSrWanted(in));
+            in.createFailed = false;
+            require(DirectSrWanted(in));
+            // Below a third of the output size Direct is refused with its own reason: 34% passes, 33% does not.
+            {
+                auto tiny = in;
+                tiny.workW = 1306; tiny.workH = 734; // 34.01% / 33.98%: the tinyer axis decides
+                require(DirectSrDecision(tiny) == DirectSrWhy::TooSmall && !DirectSrWanted(tiny));
+                tiny.workW = 1306; tiny.workH = 735; // 34.01% on both
+                require(DirectSrDecision(tiny) == DirectSrWhy::Running);
+                tiny.workW = 1280; tiny.workH = 720; // 33.3%
+                require(DirectSrDecision(tiny) == DirectSrWhy::TooSmall);
+                tiny.workW = 2496; tiny.workH = 700; // one narrow axis is enough
+                require(DirectSrDecision(tiny) == DirectSrWhy::TooSmall);
+            }
             for (auto why : { DirectSrWhy::Compressed, DirectSrWhy::AtNative, DirectSrWhy::NoPrivateDlss,
-                              DirectSrWhy::SrUnavailable, DirectSrWhy::NoDepth })
+                              DirectSrWhy::SrUnavailable, DirectSrWhy::NoDepth, DirectSrWhy::TooSmall,
+                              DirectSrWhy::CreateFailed, DirectSrWhy::Starting })
                 require(DirectSrWhyText(why)[0] != 0);
             require(DirectSrWhyText(DirectSrWhy::Running)[0] == 0 && DirectSrWhyText(DirectSrWhy::NotSelected)[0] == 0);
 
@@ -541,8 +559,18 @@ int main() {
             require(active(true, false, false, 3840, 2160) == JitterWhy::AtNative);
             require(active(true, false, false, 1500, 843) == JitterWhy::LowScale); // 39%
             require(active(true, false, false, 1536, 864) == JitterWhy::Active);   // 40%
+            // More than one Neural Rendering pass reads the jittered picture against an unjittered guide: no jitter.
+            require(DirectSrJitterWhy(true, false, false, 2496, 1404, 3840, 2160, 1) == JitterWhy::Active);
+            require(DirectSrJitterWhy(true, false, false, 2496, 1404, 3840, 2160, 2) == JitterWhy::MultiPass);
+            require(DirectSrJitterWhy(true, false, false, 2496, 1404, 3840, 2160, 3) == JitterWhy::MultiPass);
+            {
+                const auto multi = DirectSrJitter(true, false, false, 2496, 1404, 3840, 2160, 7, 2);
+                require(multi.x == 0.f && multi.y == 0.f);
+                const auto single = DirectSrJitter(true, false, false, 2496, 1404, 3840, 2160, 7, 1);
+                require(single.x == JitterAt(7).x && single.y == JitterAt(7).y);
+            }
             for (auto why : { JitterWhy::Active, JitterWhy::UserOff, JitterWhy::BeforeSr, JitterWhy::AtNative, JitterWhy::Hold,
-                              JitterWhy::LowScale })
+                              JitterWhy::LowScale, JitterWhy::MultiPass })
                 require(JitterWhyText(why)[0] != 0);
             const auto off = DirectSrJitter(false, false, false, 2496, 1404, 3840, 2160, 7);
             require(off.x == 0.f && off.y == 0.f);
@@ -553,6 +581,18 @@ int main() {
             const auto low = DirectSrJitter(true, false, false, 1536, 864, 3840, 2160, 7);
             require(std::abs(low.x) < std::abs(full.x) || JitterAt(7).x == 0.f);
             require(std::abs(low.x - JitterAt(7).x * .35f) < 1e-6f);
+        }
+        // What the private DLSS is created with. Residual DLAA must keep exactly the release values; Direct DLSS SR upscales
+        // to the output with the quality its ratio asks for, and flags neither HDR nor auto exposure (a [0,1] carrier).
+        {
+            const auto m1 = PrivateCreationFor(false, 2496, 1404, 3840, 2160, false);
+            require(m1.outW == 2496 && m1.outH == 1404 && m1.perfQuality == 5);
+            require(m1.mvLowRes && m1.autoExposure && m1.isHdr && !m1.depthInverted);
+            require(PrivateCreationFor(false, 2496, 1404, 3840, 2160, true).depthInverted);
+            const auto d = PrivateCreationFor(true, 2496, 1404, 3840, 2160, false);
+            require(d.outW == 3840 && d.outH == 2160 && d.perfQuality == DirectSrPerfQuality(2496, 1404, 3840, 2160));
+            require(d.mvLowRes && !d.autoExposure && !d.isHdr && !d.depthInverted);
+            require(PrivateCreationFor(true, 2496, 1404, 3840, 2160, true).depthInverted);
         }
         std::cout << "Superior policy PASS: Main/Small/Default/legacy presets on 310.8 and 310.9, mixed gain blocks "
                      "and schedules, No DLSS / CNN D-E / Transformer K, guides and PSO guards\n";

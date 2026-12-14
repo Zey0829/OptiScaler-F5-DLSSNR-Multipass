@@ -196,6 +196,10 @@ struct State
     bool srUnavailable = false;
     // What the menu shows about Direct DLSS SR; written by the resolve under the NR lock.
     DlssNr::SuperiorScaling::DirectSrLive directSr;
+    // The private DLSS could not be built for Direct DLSS SR: the next generation is Residual DLAA. Cleared when the user
+    // changes SuperiorMode (lastDirectMode) or selects Superior Scaling again.
+    bool directCreateFailed = false;
+    uint32_t lastDirectMode = UINT32_MAX;
     // Generations whose private DLSS is still retiring (DlssNr::SuperiorPrivate::RetireWait). One the wait gave up on
     // leaves this list: its resources still go when its recordings close, but nothing waits or tracks for it any more.
     std::vector<std::weak_ptr<Generation>> retiringPrivate;
@@ -475,25 +479,20 @@ NVSDK_NGX_Result CreateFeature(NVSDK_NGX_Parameter* p, NVSDK_NGX_Handle*& featur
 void SetCreationParameters(const Generation& g, NVSDK_NGX_Parameter* p)
 {
     const auto w = g.workWidth, h = g.workHeight;
-    // Direct DLSS SR upscales to the output size; Residual DLAA runs at the Model resolution.
-    const unsigned outW = g.directSr ? g.width : w, outH = g.directSr ? g.height : h;
+    // Sizes, quality value and flags come from one pure helper (tested): Residual DLAA keeps what it always had.
+    const auto creation =
+        DlssNr::SuperiorScaling::PrivateCreationFor(g.directSr, w, h, g.width, g.height, g.inverted);
     p->Set(NVSDK_NGX_Parameter_Width, w);
     p->Set(NVSDK_NGX_Parameter_Height, h);
-    p->Set(NVSDK_NGX_Parameter_OutWidth, outW);
-    p->Set(NVSDK_NGX_Parameter_OutHeight, outH);
+    p->Set(NVSDK_NGX_Parameter_OutWidth, creation.outW);
+    p->Set(NVSDK_NGX_Parameter_OutHeight, creation.outH);
     p->Set(NVSDK_NGX_Parameter_CreationNodeMask, 1u);
     p->Set(NVSDK_NGX_Parameter_VisibilityNodeMask, 1u);
-    p->Set(NVSDK_NGX_Parameter_PerfQualityValue,
-           g.directSr ? DlssNr::SuperiorScaling::DirectSrPerfQuality(w, h, outW, outH)
-                      : (int) NVSDK_NGX_PerfQuality_Value_DLAA);
-    // The Direct DLSS SR carrier is a plain [0, 1] picture, so it is not flagged HDR and the exposure is the unit
-    // texture. Residual DLAA keeps exactly the flags it always had.
-    const unsigned flags = g.directSr
-                               ? NVSDK_NGX_DLSS_Feature_Flags_MVLowRes |
-                                     (g.inverted ? NVSDK_NGX_DLSS_Feature_Flags_DepthInverted : 0u)
-                               : NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure |
-                                     NVSDK_NGX_DLSS_Feature_Flags_IsHDR |
-                                     (g.inverted ? NVSDK_NGX_DLSS_Feature_Flags_DepthInverted : 0u);
+    p->Set(NVSDK_NGX_Parameter_PerfQualityValue, creation.perfQuality);
+    const unsigned flags = (creation.mvLowRes ? NVSDK_NGX_DLSS_Feature_Flags_MVLowRes : 0u) |
+                           (creation.autoExposure ? NVSDK_NGX_DLSS_Feature_Flags_AutoExposure : 0u) |
+                           (creation.isHdr ? NVSDK_NGX_DLSS_Feature_Flags_IsHDR : 0u) |
+                           (creation.depthInverted ? NVSDK_NGX_DLSS_Feature_Flags_DepthInverted : 0u);
     p->Set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, flags);
 }
 
@@ -570,6 +569,8 @@ static_assert(unsigned(NVSDK_NGX_Result_Success) == 1u && unsigned(NVSDK_NGX_Res
 static_assert(unsigned(NVSDK_NGX_DLSS_Hint_Render_Preset_D) == 4u &&
               unsigned(NVSDK_NGX_DLSS_Hint_Render_Preset_E) == 5u &&
               unsigned(NVSDK_NGX_DLSS_Hint_Render_Preset_K) == 11u);
+
+static_assert(unsigned(NVSDK_NGX_PerfQuality_Value_DLAA) == 5u, "PrivateCreationFor spells DLAA as 5");
 
 #include "PrivateEffects.inl"
 
@@ -973,6 +974,9 @@ Began Begin(DlssNr_Dx12& shader, ID3D12GraphicsCommandList* cmd, ID3D12Device* d
         if (const auto created = CreateTemporal(g, shader, cmd); created != Created::Ok)
         {
             g.privateFailed = true;
+            // Direct DLSS SR that cannot be created here: the next generation is Residual DLAA, with the reason shown
+            if (g.directSr && created != Created::SrUnavailable)
+                state.directCreateFailed = true;
             if (created == Created::SrUnavailable)
             {
                 state.srUnavailable = true;
@@ -994,6 +998,8 @@ Began Begin(DlssNr_Dx12& shader, ID3D12GraphicsCommandList* cmd, ID3D12Device* d
             if (++g.waitedFrames > kCreationWaitFrames)
             {
                 g.privateFailed = true;
+                if (g.directSr)
+                    state.directCreateFailed = true;
                 Say("Private DLSS creation was not submitted. Using the current NR edit.");
             }
             return Began::Run;
