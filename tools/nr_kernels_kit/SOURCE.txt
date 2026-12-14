@@ -19,7 +19,7 @@ Our driver of it (kit_lower.h)
     approximate = GenerateApproximatePtx(original, no caps)                           (--no-caps)
     sm_75 / sm_86 = LowerApproximatePtx(approximate, arch, no caps)
     sm_89         = LowerOriginalPtxForAda(original)
-  reference/onr_lower.cpp SHA-256: c65b788cd186f958de256109b2fba6ee4ffda5b67c7480f3743da35862621cd6
+  reference/onr_lower.cpp SHA-256: caed569042f46a045cdbdad377cd886215786a2d4066a125cd5a51a6e50f3030 (LF line ends; comments and the dump file name reworded 2026-12-14, the lowering is unchanged)
   (that file carries the --fences and --no-caps options; it is kept here as the reference the kit was checked against, it is not built)
   The kit's output (27 PTX files, set.txt, report.txt of the ShortFuse compat FP16 build) was compared with the files that
   chain produces: byte-identical.
@@ -31,6 +31,7 @@ zstd (decompression of the entries of the player's own DLL)
     zstddeclib.c   06401e2078c8111752bc9ec351b995026c467a4b5df1f1602dbad0b5de72384b
     zstd.h         2e5ad86ad07ef621ca29055bce0efa0d5464887665b3655cad2c1fd19812e8e0
     zstd_errors.h  508e5bf63b3af84741c8ed811fae2fa522bf51f105e1271a64a0fb95217bc807
+    LICENSE        d3baadc2e1dd7a7e0b483633e6b39743c16a16f28d696baff507fcd451f3d4ad
 
 NVIDIA's compiler (never stored here)
   The kit downloads the wheel nvidia_cuda_nvcc-13.4.92-py3-none-win_amd64.whl from PyPI on the player's PC

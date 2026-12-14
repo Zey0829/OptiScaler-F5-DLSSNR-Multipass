@@ -1,14 +1,14 @@
-// Runs openNR's compat-fp16 PTX lowering (github.com/clshortfuse/openNR, MIT) on the original PTX of each fatbin module
-// WITHOUT needing the CUDA 13.3 toolkit: openNR's own `sources` command extracts the PTX with cuobjdump 13.3.29, which is not
-// installed here. The PTX comes instead from fbx.py's extraction of the same DLL (BASE_<offset>_ptx120.bin); cuobjdump's text is that
-// with the trailing NUL dropped and CRLF line ends, which is checked against the recipe's own hash for the modules that keep PTX.
+// Lowers sm_120 PTX to sm_75 / sm_86 / sm_89 form with openNR's compat-fp16 lowering (github.com/clshortfuse/openNR, MIT).
+// Reference copy of the tool used to make the kit's tables. It works without the CUDA 13.3 toolkit: the PTX comes from a dump
+// of the DLL's modules (one file per module, module_<offset>_ptx120.bin) instead of openNR's own `sources` command. cuobjdump's
+// text is that dump with the trailing NUL dropped and CRLF line ends, which is checked against the recipe's own hash.
 //
 // Nothing NVIDIA-derived is stored here: the tool reads the PTX files you point it at and writes generated PTX into a new directory.
 //
 // Build (from a VS x64 prompt), OPENNR = the openNR checkout:
 //   cl /nologo /std:c++20 /EHsc /utf-8 /W4 /DNOMINMAX /DWIN32_LEAN_AND_MEAN /I%OPENNR%\src /I%OPENNR%\external\json onr_lower.cpp bcrypt.lib
 // Run:
-//   onr_lower.exe <openNR root> <dir with BASE_<offset>_ptx120.bin> <new output dir> [--original]
+//   onr_lower.exe <openNR root> <dir with module_<offset>_ptx120.bin> <new output dir> [--original]
 // Writes module_NNN/{approximate.ptx, module.sm_75.generated.ptx, module.sm_86.generated.ptx, module.sm_89.generated.ptx,
 // module.sm_89.async.ptx, module.sm_89.async_noffp.ptx} (with --original also module_NNN/original.crlf.ptx). The async files are our
 // variant of the Ada lowering that keeps TMA bulk copies asynchronous (LowerOriginalPtxForAdaAsync below); async_noffp leaves the
@@ -156,7 +156,7 @@ int main(int argc, char** argv)
         {
             const int index = module.at("index");
             char name[64];
-            std::snprintf(name, sizeof name, "BASE_%08x_ptx120.bin", (unsigned) module.at("offset").get<size_t>());
+            std::snprintf(name, sizeof name, "module_%08x_ptx120.bin", (unsigned) module.at("offset").get<size_t>());
             std::string original = ToCrlf(Read(ptxDir / name));
 
             for (const auto& source : module.at("files"))

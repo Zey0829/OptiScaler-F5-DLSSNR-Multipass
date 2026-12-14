@@ -13,6 +13,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -401,11 +402,12 @@ inline bool ReadCubin(const uint8_t* b, size_t n, std::map<std::string, KernelIn
         if (!ReadAt(b, n, o, s.nameOff) || !ReadAt(b, n, o + 4, s.type) || !ReadAt(b, n, o + 0x18, s.off) ||
             !ReadAt(b, n, o + 0x20, s.size) || !ReadAt(b, n, o + 0x28, s.link) || !ReadAt(b, n, o + 0x2c, s.info))
             return false;
-        // SHT_NOBITS (8) sections have a size and no bytes
-        if (s.type != 8 && (s.off > n || s.size > n - s.off))
-            return false;
     }
+    // The section names come first: only a .nv.shared.* section may be SHT_NOBITS (a size and no bytes in the file),
+    // every other section's bytes must be inside the file, so a crafted DLL cannot make us read outside it
     const Sec& names = secs[shstrndx];
+    if (names.off > n || names.size > n - names.off)
+        return false;
     for (Sec& s : secs)
     {
         if (s.nameOff >= names.size)
@@ -413,6 +415,12 @@ inline bool ReadCubin(const uint8_t* b, size_t n, std::map<std::string, KernelIn
         const char* p = (const char*) b + names.off + s.nameOff;
         const size_t room = (size_t) (names.size - s.nameOff);
         s.name.assign(p, strnlen(p, room));
+    }
+    for (const Sec& s : secs)
+    {
+        const bool noBitsShared = s.type == 8 && s.name.rfind(".nv.shared.", 0) == 0 && s.size <= (1u << 24);
+        if (!noBitsShared && (s.off > n || s.size > n - s.off))
+            return false;
     }
     for (const Sec& s : secs)
     {
@@ -587,8 +595,24 @@ inline bool UnpackTo(const uint8_t* d, size_t n, const PeInfo& pe, Site site, st
 struct PackResult
 {
     std::vector<OutFile> files;
-    std::vector<std::string> notes; // one line each, for the player
+    std::vector<std::string> notes;      // one line each, for the player
+    std::set<std::string> kernelNames;   // every kernel the DLL's machine code names (for TableCoverage)
 };
+
+// The launch-size table against the kernels a DLL really has: names with no recorded launch (report.txt shows 0 threads
+// for them), and table names no kernel uses (a table that has gone stale)
+inline void TableCoverage(const std::set<std::string>& used, std::vector<std::string>& unlisted,
+                          std::vector<std::string>& unused)
+{
+    unlisted.clear();
+    unused.clear();
+    for (const std::string& n : used)
+        if (LaunchThreads(n) == 0)
+            unlisted.push_back(n);
+    for (const LaunchSize& l : kLaunchSizes)
+        if (!used.count(l.name))
+            unused.push_back(l.name);
+}
 
 // Everything the tool writes except the compiler. The module 0 / sm_120 code stays out on purpose: First + last and
 // Swin 32 are locked on RTX 50 (an unresolved grey-colour fault in 2026-09, see the plan 2026-12-08 notes).
@@ -657,7 +681,10 @@ inline bool BuildPack(const uint8_t* dll, size_t n, const KnownImage& image, con
                 return false;
             }
             for (const auto& [name, info] : kernels)
+            {
                 report += ReportLine(k, (int) e.arch, name, info);
+                out.kernelNames.insert(name);
+            }
         }
 
         for (const auto& [arch, text] : ptxOf)
@@ -672,8 +699,9 @@ inline bool BuildPack(const uint8_t* dll, size_t n, const KnownImage& image, con
             out.files.push_back({ "ptx/" + l.file, text });
         }
     }
-    out.files.push_back({ "Base/set.txt", SetText(image, containerCrc, ptxLines) });
+    // set.txt last: the kit moves the files in this order, so a pack with its manifest is a complete pack
     out.files.push_back({ "Base/report.txt", report });
+    out.files.push_back({ "Base/set.txt", SetText(image, containerCrc, ptxLines) });
     return true;
 }
 

@@ -797,13 +797,68 @@ inline BaseId ParseBaseId(std::string_view text)
     return id;
 }
 
-// A pack made for another model DLL (both known and different); an unknown side is not a mismatch here, the forwarder
-// refuses at the create
-inline bool BaseMatches(const BaseId& pack, const BaseId& model)
+// Whether a Base pack can be used with a model DLL: ONE rule for the Kernels page and the forwarder. A pack has to say
+// which model DLL it was made from (the kit and the shipped pack write the base_* lines), otherwise nothing is known
+// about its containers. A model DLL that is not read yet is not a mismatch for the page; the forwarder always has it.
+enum class PackFit
 {
-    if (!pack.known || !model.known)
-        return true;
-    return pack.size == model.size && pack.stamp == model.stamp && pack.checksum == model.checksum;
+    Fits,
+    NoIdentity, // the pack has no base_* lines
+    OtherDll    // the pack names another model DLL build
+};
+
+inline PackFit PackFitsModel(const BaseId& pack, const BaseId& model)
+{
+    if (!pack.known)
+        return PackFit::NoIdentity;
+    if (!model.known)
+        return PackFit::Fits;
+    return pack.size == model.size && pack.stamp == model.stamp && pack.checksum == model.checksum ? PackFit::Fits
+                                                                                                   : PackFit::OtherDll;
+}
+
+inline const char* PackFitNote(PackFit fit)
+{
+    switch (fit)
+    {
+    case PackFit::NoIdentity:
+        return "This pack does not say which model DLL it was made from. Make it again with the Kernels kit.";
+    case PackFit::OtherDll:
+        return "These numbers are for another model DLL.";
+    default:
+        return "";
+    }
+}
+
+// What a memory range needs to be readable: every region it covers is committed and not guarded. A section whose pages
+// were touched at load (copy on write) is split into several regions, so one region is not enough. `query(address,
+// region)` describes the region that holds `address` (false when there is none); the forwarder asks VirtualQuery.
+struct MemRegion
+{
+    const unsigned char* base = nullptr;
+    size_t size = 0;
+    bool readable = false;
+};
+
+template <class Query> inline bool RangeReadable(const void* p, size_t n, Query query)
+{
+    const unsigned char* at = (const unsigned char*) p;
+    size_t left = n;
+    while (left)
+    {
+        MemRegion r;
+        if (!query(at, r) || !r.readable || r.base > at)
+            return false;
+        const unsigned char* end = r.base + r.size;
+        if (end <= at)
+            return false;
+        const size_t have = (size_t) (end - at);
+        if (have >= left)
+            return true;
+        left -= have;
+        at = end;
+    }
+    return true;
 }
 
 // The model DLLs a host_kernels set can run on: what the forwarder reads from the loaded module's PE header, and where
@@ -860,11 +915,8 @@ inline const HostImage* FindHostImage(unsigned long long size, unsigned long lon
     return nullptr;
 }
 
-// The pack's base_* lines name exactly this image
-inline bool HostMatchesBase(const HostImage& host, const BaseId& pack)
-{
-    return pack.known && pack.size == host.sizeOfImage && pack.stamp == host.stamp && pack.checksum == host.checksum;
-}
+// The image of a host row, as a pack's base_* lines name it (for PackFitsModel)
+inline BaseId HostBaseId(const HostImage& host) { return { true, host.sizeOfImage, host.stamp, host.checksum }; }
 
 // container.<module>=<CRC32 hex> lines of a host_kernels set: the model DLL's own containers, checked before any of
 // them is spliced. True when all seven are there.

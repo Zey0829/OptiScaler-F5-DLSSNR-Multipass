@@ -1317,7 +1317,16 @@ const Set* loadHost(const unsigned char* module, const std::wstring& key, const 
         else if (k == "name")
             name = val;
     }
-    if (!host || !ksetregs::HostMatchesBase(*host, ksetregs::ParseBaseId(text)))
+    // The same rule as the Kernels page (kernel_regs.h): the pack names the model DLL build it was made from
+    const ksetregs::PackFit fit =
+        host ? ksetregs::PackFitsModel(ksetregs::ParseBaseId(text), ksetregs::HostBaseId(*host))
+             : ksetregs::PackFit::OtherDll;
+    if (fit == ksetregs::PackFit::NoIdentity)
+    {
+        why = "this Base pack does not say which model DLL it was made from; make it again with the Kernels kit";
+        return nullptr;
+    }
+    if (fit != ksetregs::PackFit::Fits)
     {
         why = "this set was made for another model DLL build";
         return nullptr;
@@ -1459,7 +1468,13 @@ const Set* load(const unsigned char* module, const std::wstring& dir, std::strin
         }
     }
     // module files were made from the compat build's containers; they do not fit the signed NVIDIA build
-    if (const ksetregs::HostImage* host = hostOf(module); !base || !host || !host->shippedSets)
+    if (const ksetregs::HostImage* host = hostOf(module); host && !host->shippedSets && base)
+    {
+        why = "this set was made for another model DLL build: it needs the ShortFuse compat FP16 model DLL (the signed "
+              "NVIDIA DLL runs the Base kernels only)";
+        return nullptr;
+    }
+    if (!base || !hostOf(module))
     {
         why = "this set was made for another model DLL build";
         return nullptr;
@@ -1847,22 +1862,19 @@ void retryRestore()
 
 bool readable(const void* p, size_t n)
 {
-    // Walk the regions the range covers: a section whose pages were touched at load (copy on write) is split into
-    // several regions, all of them readable
-    const unsigned char* at = (const unsigned char*) p;
-    const unsigned char* end = at + n;
-    while (at < end)
-    {
-        MEMORY_BASIC_INFORMATION mbi {};
-        if (!VirtualQuery(at, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
-            (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
-            return false;
-        const unsigned char* next = (const unsigned char*) mbi.BaseAddress + mbi.RegionSize;
-        if (next <= at)
-            return false;
-        at = next;
-    }
-    return true;
+    // The walk over the regions a range covers is in kernel_regs.h (RangeReadable, host tested)
+    return ksetregs::RangeReadable(p, n,
+                                   [](const unsigned char* at, ksetregs::MemRegion& r)
+                                   {
+                                       MEMORY_BASIC_INFORMATION mbi {};
+                                       if (!VirtualQuery(at, &mbi, sizeof(mbi)))
+                                           return false;
+                                       r.base = (const unsigned char*) mbi.BaseAddress;
+                                       r.size = mbi.RegionSize;
+                                       r.readable =
+                                           mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD));
+                                       return true;
+                                   });
 }
 
 std::vector<unsigned char> le(unsigned long long v, int n)

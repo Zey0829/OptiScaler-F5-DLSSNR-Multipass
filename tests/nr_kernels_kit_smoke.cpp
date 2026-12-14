@@ -303,9 +303,17 @@ int main()
         const KnownImage* stock = FindImageByCrc(0x820FF100u);
         const KnownImage* compat = FindImageByCrc(0x7708C8DFu);
         CHECK(stock && compat && stock != compat);
-        CHECK(!FindImageByCrc(0x5994917Eu)); // our own Model C build is not a host
+        CHECK(!FindImageByCrc(0x12345678u)); // an unknown DLL is not a host
         CHECK(!FindImageByCrc(0));
         CHECK(!stock->lowered && compat->lowered);
+        // the kit's table and the forwarder's host table describe the same DLLs: the same containers, and "lowered" (the DLL
+        // holds code for more architectures) is exactly "the shipped sets were made for it"
+        for (const KnownImage& k : kImages)
+        {
+            const ksetregs::HostImage* h = ksetregs::FindHostImage(k.sizeOfImage, k.stamp, k.checksum);
+            CHECK(h && h->shippedSets == k.lowered);
+        }
+        CHECK(std::size(kImages) == std::size(ksetregs::kHostImages));
         CHECK(stock->fileSize == 266424944ull && compat->fileSize == 276162560ull);
         // the signed build's containers are where its own code points: PTX and machine code are in the same ones
         for (int k = 0; k < kModules; k++)
@@ -423,6 +431,57 @@ int main()
         CHECK(LaunchThreads("no_such_kernel") == 0);
     }
 
+    // ---- a crafted machine-code file must be refused, never read outside the file
+    {
+        const std::vector<uint8_t> good = MakeCubin({ { "cc_a_fp8", 48, 168, 24, 128 } });
+        std::map<std::string, KernelInfo> out;
+        CHECK(ReadCubin(good.data(), good.size(), out) && out["cc_a_fp8"].smem == 128);
+        uint64_t shoff = 0;
+        memcpy(&shoff, good.data() + 0x28, 8);
+        // sections of MakeCubin: 1 .shstrtab, 2 .strtab, 3 .symtab, 4 .nv.info, 5 .text.cc_a_fp8, 6 .nv.shared.cc_a_fp8, 7 .nv.info.cc_a_fp8
+        auto header = [&](int i) { return (size_t) shoff + (size_t) i * 64; };
+        auto craft = [&](int sec, uint32_t type, uint64_t off, uint64_t size)
+        {
+            std::vector<uint8_t> b = good;
+            Put<uint32_t>(b, header(sec) + 4, type);
+            Put<uint64_t>(b, header(sec) + 0x18, off);
+            Put<uint64_t>(b, header(sec) + 0x20, size);
+            return b;
+        };
+        std::vector<uint8_t> b = craft(6, 8, 0x00FFFFFFFFFFFF00ull, 128); // .nv.shared.*: no bytes, its offset means nothing
+        CHECK(ReadCubin(b.data(), b.size(), out) && out["cc_a_fp8"].smem == 128);
+        b = craft(6, 8, 0, 1ull << 40); // a shared size nobody has
+        CHECK(!ReadCubin(b.data(), b.size(), out));
+        b = craft(5, 8, 0x00FFFFFFFFFFFF00ull, 16); // .text as NOBITS: its bytes are read, so it has to be inside the file
+        CHECK(!ReadCubin(b.data(), b.size(), out));
+        b = craft(5, 1, 0x00FFFFFFFFFFFF00ull, 16);
+        CHECK(!ReadCubin(b.data(), b.size(), out));
+        b = craft(4, 8, 0x00FFFFFFFFFFFF00ull, 64); // .nv.info as NOBITS
+        CHECK(!ReadCubin(b.data(), b.size(), out));
+        b = craft(3, 8, 0x00FFFFFFFFFFFF00ull, 48); // .symtab as NOBITS
+        CHECK(!ReadCubin(b.data(), b.size(), out));
+        b = craft(1, 8, 0x00FFFFFFFFFFFF00ull, 64); // the name table itself
+        CHECK(!ReadCubin(b.data(), b.size(), out));
+        b = craft(2, 1, good.size() - 4, 64); // starts inside, runs past the end
+        CHECK(!ReadCubin(b.data(), b.size(), out));
+    }
+
+    // ---- the launch-size table against the kernels in a DLL, both ways
+    {
+        std::set<std::string> used;
+        for (const LaunchSize& l : kLaunchSizes)
+            used.insert(l.name);
+        CHECK(used.size() == sizeof(kLaunchSizes) / sizeof(kLaunchSizes[0])); // no name twice
+        std::vector<std::string> unlisted, unused;
+        TableCoverage(used, unlisted, unused);
+        CHECK(unlisted.empty() && unused.empty());
+        used.insert("cc_new_kernel_fp8"); // a kernel the table does not know
+        used.erase("cc_cb_clear");        // a table name no kernel uses
+        TableCoverage(used, unlisted, unused);
+        CHECK(unlisted.size() == 1 && unlisted[0] == "cc_new_kernel_fp8");
+        CHECK(unused.size() == 1 && unused[0] == "cc_cb_clear");
+    }
+
     // ---- the whole pack, from a DLL made in the test
     {
         // per module: a container with the PTX (and sm_120 code) where the signed build keeps them, and the host
@@ -481,6 +540,11 @@ int main()
         CHECK(files["ptx/Base_m3_sm120.ptx"] == ptxOfModule[3]); // as in the DLL, the NUL cut
         CHECK(files["ptx/Base_m3_sm75.ptx"] == "LOW75\n" + ptxOfModule[3]);
         CHECK(pack.notes.size() == 1);
+        // set.txt is the last file (the kit moves them in this order: set.txt = the pack is complete), report.txt before it
+        CHECK(pack.files.size() >= 2 && pack.files.back().path == "Base/set.txt" &&
+              pack.files[pack.files.size() - 2].path == "Base/report.txt");
+        // the kernels the report names are the ones the coverage check sees
+        CHECK(pack.kernelNames.count("cc_cb_clear") && pack.kernelNames.count("cc_mod3_fp8") && pack.kernelNames.size() == 8);
 
         const std::string set = files["Base/set.txt"];
         CHECK(set.rfind("format=1\nname=Base\nhost_kernels=1\nbase_size_of_image=36864\nbase_time_date_stamp=1790318716\n"
@@ -726,16 +790,41 @@ int main()
         const std::string markers[] = { std::string(".vers") + "ion ", std::string(".target s") + "m_", std::string(".visible ") + ".entry",
                                         std::string("\x7f") + "ELF", std::string("\x50\xed\x55\xba", 4),
                                         std::string("\x28\xb5\x2f\xfd", 4) /* a zstd frame */ };
-        int scanned = 0;
-        for (const auto& e : fs::recursive_directory_iterator("tools/nr_kernels_kit"))
+        // Only the files git tracks: a local build of the kit leaves an exe, objects and logs in the same folder, and
+        // those are not sources. Without git (a source zip) the folder is walked and build folders are skipped.
+        std::vector<fs::path> tracked;
+        if (FILE* g = _popen("git ls-files -- tools/nr_kernels_kit", "r"))
         {
-            if (!e.is_regular_file())
-                continue;
-            const std::string rel = e.path().generic_string();
+            char line[1024];
+            while (fgets(line, sizeof line, g))
+            {
+                std::string s = line;
+                while (!s.empty() && (s.back() == '\n' || s.back() == '\r'))
+                    s.pop_back();
+                if (!s.empty() && fs::is_regular_file(s))
+                    tracked.push_back(s);
+            }
+            _pclose(g);
+        }
+        if (tracked.empty())
+            for (const auto& e : fs::recursive_directory_iterator("tools/nr_kernels_kit"))
+            {
+                const std::string rel = e.path().generic_string();
+                const std::string ext = e.path().extension().string();
+                if (e.is_regular_file() && (ext == ".h" || ext == ".cpp" || ext == ".c" || ext == ".txt" || ext == ".vcxproj" ||
+                                            ext == ".hpp" || e.path().filename() == "LICENSE") &&
+                    rel.find("/x64/") == std::string::npos && rel.find("/bin/") == std::string::npos &&
+                    rel.find("/obj/") == std::string::npos)
+                    tracked.push_back(e.path());
+            }
+        int scanned = 0;
+        for (const fs::path& path : tracked)
+        {
+            const std::string rel = path.generic_string();
             // third-party code is not ours; it has its own licence and is no NVIDIA data
             if (rel.find("/third_party/") != std::string::npos || rel.find("/reference/") != std::string::npos)
                 continue;
-            std::ifstream in(e.path(), std::ios::binary);
+            std::ifstream in(path, std::ios::binary);
             const std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
             CHECK(data.size() < 300 * 1024); // sources and tables, not data
             for (const std::string& m : markers)

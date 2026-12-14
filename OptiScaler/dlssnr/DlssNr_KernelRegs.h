@@ -404,10 +404,11 @@ inline Table BuildTable(const std::string& setName, int sm)
     {
         const auto model = KernelSet::ModelDllId();
         const ksetregs::BaseId modelId { model.known, model.size, model.stamp, model.checksum };
-        if (!ksetregs::BaseMatches(ksetregs::ParseBaseId(parentText), modelId))
+        const ksetregs::PackFit fit = ksetregs::PackFitsModel(ksetregs::ParseBaseId(parentText), modelId);
+        if (fit != ksetregs::PackFit::Fits)
         {
             t.modelMismatch = true;
-            t.note = "These numbers are for another model DLL.";
+            t.note = ksetregs::PackFitNote(fit);
             return t;
         }
     }
