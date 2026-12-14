@@ -1619,11 +1619,15 @@ const Set* resolveEdits(const unsigned char* module, const std::wstring& dir, co
 {
     std::string text;
     if (!readSmall(dir + L"\\set.txt", ksetregs::kMaxRecipeBytes, text))
+    {
+        nrkregs::ClearFailures();
         return parent;
+    }
     const ksetregs::Recipe recipe = ksetregs::ParseRecipe(text);
     if (!recipe.ok || recipe.basedOn.empty() || !recipe.HasEdits())
     {
         nrkregs::DropQueuedExcept({});
+        nrkregs::ClearFailures(); // no edits: no note from the set that was left
         return parent;
     }
     const std::wstring root = setRoot(dir);
@@ -1650,6 +1654,13 @@ const Set* resolveEdits(const unsigned char* module, const std::wstring& dir, co
         return parent;
     }
     const std::string compiler = nrkregs::CompilerId(root);
+    if (compiler == "none")
+    {
+        // No compiler in the pack: nothing can be built, so say that instead of a failed compile per part
+        note = ksetregs::CompilerMissingNote();
+        retryHelps = true; // running the kit again and choosing the set again can fix it
+        return parent;
+    }
     std::vector<int> noPtx;
     const auto jobs = ksetregs::PlanJobs(
         infos, recipe.regs, recipe.src, sm, compiler,
@@ -3268,6 +3279,7 @@ __declspec(dllexport) int dlssnr_kernels_select(const wchar_t* setDir)
         nrkset::g_regsNote.clear();
         nrkset::g_regsInUse = false;
         nrkset::g_regsWaiting = false;
+        nrkregs::ClearFailures();
         nrkregs::DropQueuedExcept({}); // compiles queued for the set that was left are not needed
         nrweights::g_kernelServed[0] = nrweights::g_kernelServed[1] = 0;
         nrweights::log(dir.empty() ? "kernel set: none (Base)" : "kernel set chosen: " + nrweights::narrow(dir));

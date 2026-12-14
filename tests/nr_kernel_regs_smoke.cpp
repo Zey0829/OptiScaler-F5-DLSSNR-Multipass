@@ -819,6 +819,13 @@ int main()
         CHECK(plain.renameCalls == 2 && plain.sites.size() == 14);
     }
 
+    // A pack without a compiler says so in plain words, not "did not compile at N registers"
+    {
+        const std::string note = CompilerMissingNote();
+        CHECK(note.find("compiler is missing") != std::string::npos && note.find("did not compile") == std::string::npos);
+        CHECK(note.rfind("Kept the old value: ", 0) == 0);
+    }
+
     if (failures)
         printf("%d FAILED\n", failures);
     else

@@ -739,6 +739,14 @@ inline const char* HostLockReason(int sm, int module, bool hasSource)
     return "No source for these kernels on this GPU.";
 }
 
+// The words for a recipe when the pack has no compiler (a pack made with --no-ptxas, or the file was removed): said
+// before any compile is tried, so the page does not blame the register value
+inline std::string CompilerMissingNote()
+{
+    return "Kept the old value: the compiler is missing. Run the Kernels kit again while online (or with "
+           "--ptxas-wheel).";
+}
+
 // The words for a recipe that asks for a part this set has no source for (the other parts of the recipe still apply)
 inline std::string NoSourceNote(const std::vector<int>& parts)
 {

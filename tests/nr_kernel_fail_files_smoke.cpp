@@ -61,6 +61,16 @@ int main()
     nrkregs::DeleteFailureFiles(std::wstring()); // no root known: nothing happens
     nrkregs::DeleteFailureFiles((root / "no_such_folder").wstring());
 
+    // The status text of a failed batch is dropped when a set without edits is loaded (Base after a failed set)
+    {
+        nrkregs::g_failures.push_back("Swin 64 did not compile at 128 registers (x)");
+        std::string text;
+        CHECK(nrkregs::StatusText(text) == 3 && text.find("Swin 64") != std::string::npos);
+        nrkregs::ClearFailures();
+        text.clear();
+        CHECK(nrkregs::StatusText(text) == 0 && text.empty());
+    }
+
     fs::remove_all(root, ec);
     std::printf(failures == 0 ? "PASS\n" : "FAILED %d\n", failures);
     return failures == 0 ? 0 : 1;

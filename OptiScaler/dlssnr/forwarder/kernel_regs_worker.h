@@ -527,6 +527,14 @@ inline void DropQueuedExcept(const std::set<std::string>& keep)
     }
 }
 
+// The failures a batch of an earlier set left in the status text: a set without edits (Base) has its own state
+inline void ClearFailures()
+{
+    std::lock_guard<std::mutex> lock(g_m);
+    if (!g_running)
+        g_failures.clear();
+}
+
 // Failed compiles are forgotten (the player flipped the switch: a later create tries them again)
 inline void ForgetFailed()
 {
