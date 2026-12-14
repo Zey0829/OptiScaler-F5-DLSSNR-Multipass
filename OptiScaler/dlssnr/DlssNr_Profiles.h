@@ -46,6 +46,11 @@ inline constexpr std::string_view kKeptKeys[] = {
     "ReducedUpscaleMethod",
     "Transfer",
     "SuperiorScalingPreset",
+    "SuperiorMode",
+    "SuperiorJitter",
+    "SuperiorDirectSrPerf",
+    "SuperiorDirectSrSharpness",
+    "SuperiorNativeDetail",
     "SuperiorAtNative",
     "ScalingDownscaler",
     // reuse

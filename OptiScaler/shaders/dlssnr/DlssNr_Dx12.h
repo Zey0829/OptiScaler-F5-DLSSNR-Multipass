@@ -98,11 +98,15 @@ class DlssNr_Dx12 : public Shader_Dx12, public DlssNr_Common
     bool _superiorWarpCacheAttempted = false;
     ID3D12PipelineState* SuperiorResolvePipeline(const DlssNrConstants& params, bool rawAnswer, bool guidedRaw,
                                                  bool packed, bool cachedWarp);
+    // Direct DLSS SR (SuperiorMode 0) resolve: one PSO for SDR and HDR, created on first use.
+    ID3D12PipelineState* _superiorDirectResolve = nullptr;
+    bool _superiorDirectResolveAttempted = false;
+    ID3D12PipelineState* SuperiorDirectResolvePipeline();
     ID3D12PipelineState* _superiorRawLow = nullptr;
     bool _superiorRawLowAttempted = false;
     ID3D12PipelineState* SuperiorRawLowPipeline();
-    ID3D12PipelineState* _superiorPipeline[30] {};
-    bool _superiorAttempted[30] {};
+    ID3D12PipelineState* _superiorPipeline[32] {};
+    bool _superiorAttempted[32] {};
     ID3D12PipelineState* SuperiorPipeline(const DlssNr::Superior::DlssNrConstants&, ID3D12Resource*);
 
     // The shader reads five inputs and writes two, and not every mode uses all of them. Unused slots

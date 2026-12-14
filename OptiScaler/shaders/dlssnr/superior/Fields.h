@@ -28,6 +28,27 @@ template <class C> inline void SetResolveFlags(C& c, bool lowField, bool rawAnsw
     c.GuideHeight = rawAnswer ? 1u : 0u;
 }
 
+// Direct DLSS SR resolve (SuperiorMode 0, HostResolve.hlsli SUPERIOR_DIRECT_SR): GuideHeight 2 marks the decoded
+// carrier at output size. The soft-edge strength travels as float bits in ExposureSourceWidth (the field mode 1 uses
+// for the guided range), native detail in MvScaleX. MvScaleY is 0 for the cheaper variant (the shader's fast path: a
+// 5-tap deconvolution, no guided edge snap, no untouched-area guard) and 1 for the full one; the guard's t5 (the
+// Model-resolution NR answer) is only bound for the full one.
+template <class C>
+inline void SetDirectSrResolve(C& c, bool haveWorkAnswer, float sharpness, float nativeDetail, bool cheaper)
+{
+    c.GuideWidth = (!cheaper && haveWorkAnswer) ? 1u : 0u;
+    c.GuideHeight = 2u;
+    std::memcpy(&c.ExposureSourceWidth, &sharpness, sizeof(sharpness));
+    c.MvScaleX = nativeDetail;
+    c.MvScaleY = cheaper ? 0.0f : 1.0f;
+}
+// Jittered area downscale (mode 54): the jitter in Model-resolution pixels travels in MvScaleX / MvScaleY.
+template <class C> inline void SetAreaJitter(C& c, float x, float y)
+{
+    c.MvScaleX = x;
+    c.MvScaleY = y;
+}
+
 // Inter-pass shaping (v59 mode 36): GuideWidth 1 = a low field is bound.
 inline void SetInterPassLowField(DlssNrConstants& c, bool lowField) { c.GuideWidth = lowField ? 1u : 0u; }
 inline bool InterPassLowField(const DlssNrConstants& c) { return c.GuideWidth != 0u; }
@@ -108,6 +129,10 @@ DLSSNR_SUPERIOR_PIN(DlssNr::Superior::DlssNrConstants)
 DLSSNR_SUPERIOR_PIN(::DlssNrConstants)
 // The Superior blobs read the first 256 bytes of whatever buffer they are given; the live struct is longer (the depth
 // fade) and keeps the same first 256 bytes.
+// The Direct DLSS SR resolve reads the sharpness at the field mode 1 keeps its guided range in; the two structs lay it
+// out differently, the blobs read each from its own cbuffer declaration.
+static_assert(offsetof(DlssNr::Superior::DlssNrConstants, ExposureSourceWidth) == 164);
+static_assert(offsetof(::DlssNrConstants, ExposureSourceWidth) == 128);
 static_assert(sizeof(DlssNr::Superior::DlssNrConstants) == 256 && sizeof(::DlssNrConstants) >= 256);
 #undef DLSSNR_SUPERIOR_PIN
 } // namespace DlssNr::Superior::Fields

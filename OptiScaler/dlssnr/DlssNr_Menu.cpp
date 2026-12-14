@@ -5923,6 +5923,67 @@ static void RenderOutputPage(Config* config, float menuResScale, const NrCommon&
                 "fade. On native "
                 "Vulkan too, in one NR pass and without Compress screen edges.");
 
+            // How the private DLSS is used: Direct DLSS SR (it also upscales to the output size) or Residual DLAA (it
+            // steadies NR at the Model resolution, as before). Direct3D 12 only for now.
+            {
+                static const char* modes[] = { "Direct DLSS SR (experimental)", "Residual DLAA" };
+                int mode = (int) DlssNr::SuperiorScaling::ClampMode(config->DlssNrSuperiorMode.value_or_default());
+                ImGui::BeginDisabled(nr.vulkan);
+                if (Ui::Combo("Superior Scaling mode", &mode, modes, IM_ARRAYSIZE(modes)))
+                    config->DlssNrSuperiorMode = (uint32_t) mode;
+                ImGui::EndDisabled();
+                HelpMarker(
+                    "Residual DLAA: the DLSS steadies NR at the Model resolution and the result is enlarged to the "
+                    "screen, as it always was.\n\n"
+                    "Direct DLSS SR: NVIDIA's DLSS enlarges NR's changes from the Model resolution to the screen "
+                    "itself, using the game's motion and depth and a tiny shift of the picture every frame. It runs "
+                    "below 100% Model resolution, with the game's depth, without Compress screen edges, and needs a "
+                    "CNN or Transformer model above. Where it cannot, Residual DLAA runs and the line below says why. "
+                    "Experimental: not tested in games yet, and the shift can make fine detail shimmer; switch "
+                    "Shift the picture each frame off if it does.");
+                if (nr.vulkan)
+                    ImGui::TextDisabled("DirectX 12 only for now");
+                else if (DlssNr::SuperiorScaling::DirectSrSelected(config->DlssNrSuperiorMode.value_or_default()))
+                {
+                    bool jitter = config->DlssNrSuperiorJitter.value_or_default();
+                    if (Ui::Checkbox("Shift the picture each frame", &jitter))
+                        config->DlssNrSuperiorJitter = jitter;
+                    HelpMarker(
+                        "Direct DLSS SR only. Moves what NR sees by a fraction of a pixel every frame so the DLSS can "
+                        "collect more detail over time. Off while the picture is held, under 40% Model resolution "
+                        "and when Neural Rendering runs before the game's upscaler.");
+                    bool cheaper = config->DlssNrSuperiorDirectSrPerf.value_or_default();
+                    if (Ui::Checkbox("Cheaper variant", &cheaper))
+                        config->DlssNrSuperiorDirectSrPerf = cheaper;
+                    HelpMarker(
+                        "Direct DLSS SR only. Uses the fastest DLSS model and a lighter finish, and leaves out the "
+                        "check that keeps untouched areas such as the HUD from changing. Faster, slightly less "
+                        "clean.");
+                    float sharpness = DlssNr::SuperiorScaling::DirectSrSharpness(
+                        config->DlssNrSuperiorDirectSrSharpness.value_or_default());
+                    if (Ui::SliderFloat("Direct DLSS SR sharpness", &sharpness, 0.0f, 1.0f, "%.2f"))
+                        config->DlssNrSuperiorDirectSrSharpness = sharpness;
+                    HelpMarker(
+                        "Direct DLSS SR only. How much the enlarged detail is sharpened without ringing. 0 leaves it "
+                        "as the DLSS gave it. Default 0.65.");
+                    float detail =
+                        DlssNr::SuperiorScaling::NativeDetail(config->DlssNrSuperiorNativeDetail.value_or_default());
+                    if (Ui::SliderFloat("Screen-size detail", &detail, 0.0f, 1.0f, "%.2f"))
+                        config->DlssNrSuperiorNativeDetail = detail;
+                    HelpMarker(
+                        "Direct DLSS SR only. Adds a little local contrast taken from the game's own picture at screen "
+                        "size, kept away from edges. 0 (default) adds nothing.");
+                    const auto direct = DlssNr::SuperiorScaling::DirectSr();
+                    if (direct.running)
+                        ImGui::TextWrapped(
+                            "Direct DLSS SR is running: %ux%u to %ux%u, DLSS model %u. Picture shift: %s.",
+                            direct.workW, direct.workH, direct.outW, direct.outH, direct.preset,
+                            DlssNr::SuperiorScaling::JitterWhyText(direct.jitter));
+                    else if (const char* why = DlssNr::SuperiorScaling::DirectSrWhyText(direct.why); *why)
+                        ImGui::TextWrapped("%s", why);
+                }
+            }
+
             const auto unavailable = DlssNr::SuperiorScaling::Unavailable();
             if (nr.vulkan)
             {

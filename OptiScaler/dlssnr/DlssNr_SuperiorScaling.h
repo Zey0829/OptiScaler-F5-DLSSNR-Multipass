@@ -70,6 +70,256 @@ struct PrivatePresetChoice
 };
 inline bool PrivatePresetChanged(unsigned previous, unsigned requested) { return previous != requested; }
 
+// ---- Direct DLSS SR ([DlssNr] SuperiorMode = 0) ---------------------------------------------------------------------
+// Mode 1 (Residual DLAA) is the existing Superior Scaling; everything above this line is its own and unchanged. Mode 0
+// lets the private DLSS super-resolve the answer from the Model resolution to the output size instead of steadying it
+// at the Model resolution. Any value that is not 0 reads as mode 1, at every reader.
+constexpr uint32_t ModeDirectSr = 0u, ModeResidualDlaa = 1u;
+inline uint32_t ClampMode(uint32_t mode) { return mode == ModeDirectSr ? ModeDirectSr : ModeResidualDlaa; }
+inline bool DirectSrSelected(uint32_t mode) { return ClampMode(mode) == ModeDirectSr; }
+
+// A value 0..1 from the ini; a missing, hand-edited or NaN value reads as `fallback`.
+inline float ClampUnit(float value, float fallback)
+{
+    return std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : fallback;
+}
+constexpr float DefaultDirectSrSharpness = 0.65f;
+inline float DirectSrSharpness(float value) { return ClampUnit(value, DefaultDirectSrSharpness); }
+inline float NativeDetail(float value) { return ClampUnit(value, 0.0f); }
+
+// Why Direct DLSS SR is not what runs. Everything but Running means mode 1 (or its raw fallback) does, and the menu
+// says so.
+enum class DirectSrWhy : uint8_t
+{
+    Running,
+    NotSelected,   // SuperiorMode is not 0
+    Compressed,    // Compress screen edges is on (its packed picture is not supported)
+    AtNative,      // the Model resolution is 100% or more (also supersampling)
+    NoPrivateDlss, // the private DLSS preset is No DLSS
+    SrUnavailable, // NVIDIA's DLSS super resolution cannot be used here
+    NoDepth,       // the game gives no depth this frame
+    TooSmall,      // the Model resolution is under 34% (the DLSS has no mode that small)
+    CreateFailed,  // the private DLSS could not be built for Direct DLSS SR (latched until SuperiorMode is changed)
+    Starting       // Direct DLSS SR is wanted and its DLSS is being built (or the old one is still retiring)
+};
+struct DirectSrInput
+{
+    uint32_t mode = ModeResidualDlaa;
+    unsigned savedPreset = 1u;
+    bool srUnavailable = false, haveDepth = false, compressed = false, supersampled = false, createFailed = false;
+    unsigned workW = 0, workH = 0, width = 0, height = 0;
+};
+// Below 100% means smaller than the frame in at least one direction and not larger in the other.
+inline bool BelowNative(unsigned workW, unsigned workH, unsigned width, unsigned height)
+{
+    return workW && workH && width && height && workW <= width && workH <= height && (workW < width || workH < height);
+}
+// Under a third of the output size the DLSS has no mode (Ultra Performance is 33.3%).
+constexpr float MinDirectScale = 0.34f;
+inline DirectSrWhy DirectSrDecision(const DirectSrInput& in)
+{
+    if (!DirectSrSelected(in.mode))
+        return DirectSrWhy::NotSelected;
+    if (in.compressed)
+        return DirectSrWhy::Compressed;
+    if (in.supersampled || !BelowNative(in.workW, in.workH, in.width, in.height))
+        return DirectSrWhy::AtNative;
+    if (std::min(float(in.workW) / float(in.width), float(in.workH) / float(in.height)) < MinDirectScale)
+        return DirectSrWhy::TooSmall;
+    if (Preset(in.savedPreset) == NoPrivateDlss)
+        return DirectSrWhy::NoPrivateDlss;
+    if (in.srUnavailable)
+        return DirectSrWhy::SrUnavailable;
+    if (in.createFailed)
+        return DirectSrWhy::CreateFailed;
+    return in.haveDepth ? DirectSrWhy::Running : DirectSrWhy::NoDepth;
+}
+// Whether a Direct DLSS SR generation is built (the depth may come and go frame by frame, so it is not part of this).
+inline bool DirectSrWanted(DirectSrInput in)
+{
+    in.haveDepth = true;
+    return DirectSrDecision(in) == DirectSrWhy::Running;
+}
+// The line the menu shows under the mode. Empty while Direct DLSS SR runs.
+inline const char* DirectSrWhyText(DirectSrWhy why)
+{
+    switch (why)
+    {
+    case DirectSrWhy::Compressed:
+        return "Direct DLSS SR does not run with Compress screen edges. Using Residual DLAA.";
+    case DirectSrWhy::AtNative:
+        return "Direct DLSS SR needs a Model resolution below 100%. Using Residual DLAA.";
+    case DirectSrWhy::NoPrivateDlss:
+        return "Direct DLSS SR needs a CNN or Transformer model. Using Residual DLAA.";
+    case DirectSrWhy::SrUnavailable:
+        return "Direct DLSS SR needs NVIDIA's DLSS here. Using Residual DLAA.";
+    case DirectSrWhy::NoDepth:
+        return "Direct DLSS SR needs the game's depth, which this frame has none of. Neural Rendering runs without "
+               "DLSS.";
+    case DirectSrWhy::TooSmall:
+        return "Direct DLSS SR needs at least 34% Model resolution. Using Residual DLAA.";
+    case DirectSrWhy::CreateFailed:
+        return "Direct DLSS SR could not be set up here. Using Residual DLAA until the mode is changed.";
+    case DirectSrWhy::Starting:
+        return "Direct DLSS SR is starting. Neural Rendering runs without DLSS until it is ready.";
+    default:
+        return "";
+    }
+}
+// The model Direct DLSS SR asks for: a CNN preference runs E (sharper, and no resident second feature or motion probe
+// as Residual DLAA keeps for its D/E switch), Transformer stays K, and the cheaper variant always runs the fast CNN D.
+inline unsigned DirectSrPreset(unsigned saved, bool perf)
+{
+    const auto preference = Preset(saved);
+    if (preference == NoPrivateDlss)
+        return NoPrivateDlss;
+    if (perf)
+        return CnnD;
+    return preference == CnnPreference ? CnnE : preference;
+}
+// The disocclusion field (Transformer K only) costs a pass the cheaper variant leaves out.
+constexpr bool DirectSrNeedsGhostField(unsigned actualPreset, bool perf)
+{
+    return !perf && actualPreset == TransformerK;
+}
+// NGX's PerfQualityValue for the creation of a feature that upscales work -> out: 0 max performance, 1 balanced,
+// 2 max quality, 3 ultra performance, 5 DLAA (UltraQuality is left out on purpose).
+inline int DirectSrPerfQuality(unsigned workW, unsigned workH, unsigned outW, unsigned outH)
+{
+    if (!BelowNative(workW, workH, outW, outH))
+        return 5;
+    const float scale = std::min(float(workW) / float(outW), float(workH) / float(outH));
+    return scale >= 0.62f ? 2 : scale >= 0.54f ? 1 : scale >= 0.40f ? 0 : 3;
+}
+
+// The sub-pixel jitter of Direct DLSS SR: the model input is taken this far (in pixels of the Model resolution) from
+// where it sits, and the private DLSS is told. R2 quasi-random sequence (M. Roberts, plastic constant), never repeats
+// in a short window and has no 16-frame beat. Off while the picture is held or before the game's upscaler (the guides
+// would not match), at 100% and above, and below 40% Model resolution (the shift would blur more than it adds). A
+// Halton (2, 3) sequence stays possible behind JitterAt if this one shimmers.
+struct JitterPair
+{
+    float x = 0.0f, y = 0.0f;
+};
+enum class JitterWhy : uint8_t
+{
+    Active,
+    UserOff,
+    BeforeSr,
+    AtNative,
+    Hold,
+    LowScale,
+    MultiPass // more than one Neural Rendering pass: the guides between passes are not shifted
+};
+inline JitterWhy DirectSrJitterWhy(bool enabled, bool beforeUpscale, bool hold, unsigned workW, unsigned workH,
+                                   unsigned nativeW, unsigned nativeH, unsigned passes = 1)
+{
+    if (!enabled)
+        return JitterWhy::UserOff;
+    if (beforeUpscale)
+        return JitterWhy::BeforeSr;
+    if (!BelowNative(workW, workH, nativeW, nativeH))
+        return JitterWhy::AtNative;
+    if (passes > 1)
+        return JitterWhy::MultiPass;
+    if (hold)
+        return JitterWhy::Hold;
+    return std::min(float(workW) / float(nativeW), float(workH) / float(nativeH)) < 0.399f ? JitterWhy::LowScale
+                                                                                           : JitterWhy::Active;
+}
+// Index n, wrapped at 2^24 frames (about 77 hours at 60 fps) so the double arithmetic never loses its fraction.
+constexpr uint64_t JitterWrap = 16777216ull;
+inline JitterPair JitterAt(uint64_t frameIndex)
+{
+    constexpr double kPhi2 = 1.32471795724474602596;
+    const double n = double((frameIndex % JitterWrap) + 1ull);
+    return { float(std::fmod(0.5 + n / kPhi2, 1.0) - 0.5), float(std::fmod(0.5 + n / (kPhi2 * kPhi2), 1.0) - 0.5) };
+}
+// The alternative: Halton (2, 3), 1-based, centred on zero. Not used.
+inline JitterPair HaltonAt(uint64_t frameIndex)
+{
+    const auto radical = [](uint64_t i, unsigned base)
+    {
+        double f = 1.0, r = 0.0;
+        for (; i > 0; i /= base)
+        {
+            f /= base;
+            r += f * double(i % base);
+        }
+        return r;
+    };
+    const uint64_t n = (frameIndex % 16ull) + 1ull;
+    return { float(radical(n, 2) - 0.5), float(radical(n, 3) - 0.5) };
+}
+inline JitterPair DirectSrJitter(bool enabled, bool beforeUpscale, bool hold, unsigned workW, unsigned workH,
+                                 unsigned nativeW, unsigned nativeH, uint64_t frameIndex, unsigned passes = 1)
+{
+    if (DirectSrJitterWhy(enabled, beforeUpscale, hold, workW, workH, nativeW, nativeH, passes) != JitterWhy::Active)
+        return {};
+    const float scale = std::min(float(workW) / float(nativeW), float(workH) / float(nativeH));
+    // Full amplitude from 65% Model resolution, shrinking to about a third of it at 40%.
+    const float amp = scale >= 0.65f ? 1.0f : 0.35f + 0.65f * std::max(0.0f, (scale - 0.40f) / 0.25f);
+    const auto j = JitterAt(frameIndex);
+    return { j.x * amp, j.y * amp };
+}
+inline const char* JitterWhyText(JitterWhy why)
+{
+    switch (why)
+    {
+    case JitterWhy::UserOff:
+        return "off (switched off)";
+    case JitterWhy::BeforeSr:
+        return "off (Neural Rendering runs before the game's upscaler)";
+    case JitterWhy::AtNative:
+        return "off (Model resolution 100% or more)";
+    case JitterWhy::Hold:
+        return "off (picture held)";
+    case JitterWhy::LowScale:
+        return "off (Model resolution under 40%)";
+    case JitterWhy::MultiPass:
+        return "off (more than one Neural Rendering pass)";
+    default:
+        return "on";
+    }
+}
+
+// How the private DLSS is created, in plain values the NGX flags are built from (Pipeline.inl). Residual DLAA keeps the
+// values it always had: DLAA at the Model resolution, flagged HDR with auto exposure. Direct DLSS SR upscales to the
+// output size, quality value from the Model resolution, and its carrier is a plain [0, 1] picture.
+struct PrivateCreation
+{
+    unsigned outW = 0, outH = 0;
+    int perfQuality = 5; // NGX PerfQualityValue: 5 = DLAA
+    bool mvLowRes = true, autoExposure = true, isHdr = true, depthInverted = false;
+};
+inline PrivateCreation PrivateCreationFor(bool direct, unsigned workW, unsigned workH, unsigned width, unsigned height,
+                                          bool depthInverted)
+{
+    PrivateCreation c;
+    c.depthInverted = depthInverted;
+    if (!direct)
+    {
+        c.outW = workW;
+        c.outH = workH;
+        return c;
+    }
+    c.outW = width;
+    c.outH = height;
+    c.perfQuality = DirectSrPerfQuality(workW, workH, width, height);
+    c.autoExposure = c.isHdr = false;
+    return c;
+}
+
+// What the menu shows about Direct DLSS SR, written by the D3D12 resolve (DlssNr_Dx12.cpp), read by the menu.
+struct DirectSrLive
+{
+    DirectSrWhy why = DirectSrWhy::NotSelected;
+    bool running = false, perf = false;
+    JitterWhy jitter = JitterWhy::UserOff;
+    unsigned preset = 0, workW = 0, workH = 0, outW = 0, outH = 0;
+};
+DirectSrLive DirectSr();
+
 // Final Superior composition does not use meter dimensions. Pass inverse range
 // variance as float bits without growing the 256-byte composition ABI.
 template <class P> inline void SetGuidedRange(P& p, float scale)
@@ -111,13 +361,15 @@ inline int NormalResolveVariant(bool rawAnswer, bool packed, unsigned passthroug
 // How Superior Scaling resolved a composed frame. None: the ordinary resolve ran (Superior not selected, at 100%
 // without stabilization, or given up on); Raw: its own resolve on NR's answer (No DLSS, or the private DLSS still
 // building); NoDepth: the private DLSS is ready but the frame has no game depth, so the raw answer is resolved;
-// PrivateDlss: the private DLSS's steadied residual.
+// PrivateDlss: the private DLSS's steadied residual; DirectSr: the private DLSS's super-resolved answer (SuperiorMode
+// 0).
 enum class Resolve : unsigned char
 {
     None,
     Raw,
     NoDepth,
-    PrivateDlss
+    PrivateDlss,
+    DirectSr
 };
 
 // What the log and the menu report as the resolve: it moves only after `kFrames` frames in a row agree, so a path
@@ -159,6 +411,8 @@ inline std::string TransferLogName(uint32_t transfer, Resolve resolve, unsigned 
     {
     case Resolve::PrivateDlss:
         return "Superior Scaling (private DLSS preset " + std::to_string(preset) + ")";
+    case Resolve::DirectSr:
+        return "Superior Scaling (Direct DLSS SR, private DLSS preset " + std::to_string(preset) + ")";
     case Resolve::NoDepth:
         return "Superior Scaling without DLSS (no game depth for the private DLSS)";
     case Resolve::Raw:

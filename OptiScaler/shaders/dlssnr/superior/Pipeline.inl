@@ -91,6 +91,9 @@ struct Generation
     bool inverted = false, beforeSr = false, reset = true;
     bool temporal = false, shaping = false, packed = false;
     bool privateFailed = false, residentAttempted = false;
+    // Direct DLSS SR (SuperiorMode 0): the private DLSS upscales the Model-resolution carrier to the output size. Fixed for
+    // the generation's life; a mode switch drops it (selectionChanged in Begin) and builds a new one.
+    bool directSr = false, directSrPerf = false;
     unsigned actualPreset = 0;
     Private::Fade presetFade;
     std::shared_ptr<ResidentCnn> resident;
@@ -191,6 +194,12 @@ struct State
     // The NGX DLSS SR runtime itself cannot be used here (no NVIDIA DLSS, the vendor-neutral port): no private DLSS
     // is tried again until Superior is selected again; Superior composes the current NR edit meanwhile.
     bool srUnavailable = false;
+    // What the menu shows about Direct DLSS SR; written by the resolve under the NR lock.
+    DlssNr::SuperiorScaling::DirectSrLive directSr;
+    // The private DLSS could not be built for Direct DLSS SR: the next generation is Residual DLAA. Cleared when the user
+    // changes SuperiorMode (lastDirectMode) or selects Superior Scaling again.
+    bool directCreateFailed = false;
+    uint32_t lastDirectMode = UINT32_MAX;
     // Generations whose private DLSS is still retiring (DlssNr::SuperiorPrivate::RetireWait). One the wait gave up on
     // leaves this list: its resources still go when its recordings close, but nothing waits or tracks for it any more.
     std::vector<std::weak_ptr<Generation>> retiringPrivate;
@@ -470,16 +479,20 @@ NVSDK_NGX_Result CreateFeature(NVSDK_NGX_Parameter* p, NVSDK_NGX_Handle*& featur
 void SetCreationParameters(const Generation& g, NVSDK_NGX_Parameter* p)
 {
     const auto w = g.workWidth, h = g.workHeight;
+    // Sizes, quality value and flags come from one pure helper (tested): Residual DLAA keeps what it always had.
+    const auto creation =
+        DlssNr::SuperiorScaling::PrivateCreationFor(g.directSr, w, h, g.width, g.height, g.inverted);
     p->Set(NVSDK_NGX_Parameter_Width, w);
     p->Set(NVSDK_NGX_Parameter_Height, h);
-    p->Set(NVSDK_NGX_Parameter_OutWidth, w);
-    p->Set(NVSDK_NGX_Parameter_OutHeight, h);
+    p->Set(NVSDK_NGX_Parameter_OutWidth, creation.outW);
+    p->Set(NVSDK_NGX_Parameter_OutHeight, creation.outH);
     p->Set(NVSDK_NGX_Parameter_CreationNodeMask, 1u);
     p->Set(NVSDK_NGX_Parameter_VisibilityNodeMask, 1u);
-    p->Set(NVSDK_NGX_Parameter_PerfQualityValue, (int) NVSDK_NGX_PerfQuality_Value_DLAA);
-    const unsigned flags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure |
-                           NVSDK_NGX_DLSS_Feature_Flags_IsHDR |
-                           (g.inverted ? NVSDK_NGX_DLSS_Feature_Flags_DepthInverted : 0u);
+    p->Set(NVSDK_NGX_Parameter_PerfQualityValue, creation.perfQuality);
+    const unsigned flags = (creation.mvLowRes ? NVSDK_NGX_DLSS_Feature_Flags_MVLowRes : 0u) |
+                           (creation.autoExposure ? NVSDK_NGX_DLSS_Feature_Flags_AutoExposure : 0u) |
+                           (creation.isHdr ? NVSDK_NGX_DLSS_Feature_Flags_IsHDR : 0u) |
+                           (creation.depthInverted ? NVSDK_NGX_DLSS_Feature_Flags_DepthInverted : 0u);
     p->Set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, flags);
 }
 
@@ -488,7 +501,8 @@ Created CreateTemporal(Generation& g, DlssNr_Dx12& shader, ID3D12GraphicsCommand
     Record(cmd); // includes unit-exposure initialization even if NGX creation fails
     const auto w = g.workWidth, h = g.workHeight;
     if (!Ensure(g.carrier, g.device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, w, h) ||
-        !Ensure(g.temporalOutput, g.device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, w, h) ||
+        !Ensure(g.temporalOutput, g.device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, g.directSr ? g.width : w,
+                g.directSr ? g.height : h) ||
         !Ensure(g.temporalMotion, g.device.Get(), DXGI_FORMAT_R32G32_FLOAT, w, h) ||
         !Ensure(g.unit, g.device.Get(), DXGI_FORMAT_R32_FLOAT, 1, 1))
         return Created::ResourcesFailed;
@@ -510,7 +524,11 @@ Created CreateTemporal(Generation& g, DlssNr_Dx12& shader, ID3D12GraphicsCommand
         return Created::FeatureFailed;
     }
     SetCreationParameters(g, g.parameters);
-    LOG_INFO("Superior Scaling: creating private DLSS preset {}", g.preset);
+    if (g.directSr)
+        LOG_INFO("Superior Scaling: creating private DLSS preset {} for Direct DLSS SR, {}x{} -> {}x{}", g.preset, w, h,
+                 g.width, g.height);
+    else
+        LOG_INFO("Superior Scaling: creating private DLSS preset {}", g.preset);
     Record(cmd);
     auto result = CreateFeature(g.parameters, g.feature, cmd, g.preset);
     g.actualPreset = g.preset;
@@ -551,6 +569,8 @@ static_assert(unsigned(NVSDK_NGX_Result_Success) == 1u && unsigned(NVSDK_NGX_Res
 static_assert(unsigned(NVSDK_NGX_DLSS_Hint_Render_Preset_D) == 4u &&
               unsigned(NVSDK_NGX_DLSS_Hint_Render_Preset_E) == 5u &&
               unsigned(NVSDK_NGX_DLSS_Hint_Render_Preset_K) == 11u);
+
+static_assert(unsigned(NVSDK_NGX_PerfQuality_Value_DLAA) == 5u, "PrivateCreationFor spells DLAA as 5");
 
 #include "PrivateEffects.inl"
 
@@ -636,12 +656,16 @@ ID3D12Resource* Stabilize(Generation& g, DlssNr_Dx12& shader, ID3D12GraphicsComm
                           ID3D12Resource* answer, ID3D12Resource* originalMotion, const DlssNr::GuideRegions& regions,
                           const DlssNrFrameInfo& frame, bool reset, bool hold, ID3D12Resource* packedDepth,
                           ID3D12Resource* packedMotion, DlssNr::GuideExtent packedGuideExtent,
-                          float packedDepthPrecision)
+                          float packedDepthPrecision, DlssNr::SuperiorScaling::JitterPair jitter = {})
 {
     if (!g.feature || !g.parameters || !NgxAlive(g.ngxEpoch))
         return nullptr;
+    // Direct DLSS SR is never built on a packed (Compress screen edges) generation: DirectSrDecision refuses it.
+    if (g.directSr && g.packed)
+        return nullptr;
     auto encode = GuideConstants(g.workWidth, g.workHeight, regions, frame, true, hold);
-    encode.Mode = 39u; // v50: fixed carrier + motion; reuse this frame's exact NR depth.
+    // v50: fixed carrier + motion; reuse this frame's exact NR depth. Direct DLSS SR: its own soft-shoulder carrier.
+    encode.Mode = g.directSr ? unsigned(DlssNrMode_PrivateEncodeDirect) : 39u;
     auto* motion = originalMotion;
     auto* temporalDepth = g.packed ? packedDepth : g.depth.Get();
     bool prepared = false;
@@ -722,7 +746,10 @@ ID3D12Resource* Stabilize(Generation& g, DlssNr_Dx12& shader, ID3D12GraphicsComm
     }
     // Transformer reuses one disocclusion field for the bias before DLSS and the repair after it. CNN keeps its
     // D/E route without allocating or dispatching the ghost field; its steady-state cost stays unchanged.
-    const bool repair = DlssNr::SuperiorScaling::NeedsGhostField(g.actualPreset);
+    // Direct DLSS SR still hands K the bias mask before the evaluate; the repair after it works on a Model-resolution
+    // carrier and Direct DLSS SR's output is the output size, so there is none (the cheaper variant runs CNN D without any).
+    const bool repair = g.directSr ? DlssNr::SuperiorScaling::DirectSrNeedsGhostField(g.actualPreset, g.directSrPerf)
+                                   : DlssNr::SuperiorScaling::NeedsGhostField(g.actualPreset);
     ID3D12Resource* bias = repair ? GhostBiasMask(g, shader, cmd, temporalDepth, proxy, answer, frame,
                                                 reset || g.reset, packedDepthPrecision)
                                  : nullptr;
@@ -744,8 +771,10 @@ ID3D12Resource* Stabilize(Generation& g, DlssNr_Dx12& shader, ID3D12GraphicsComm
     p->Set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, g.workWidth);
     p->Set(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height, g.workHeight);
     p->Set(NVSDK_NGX_Parameter_Reset, (unsigned) (reset || g.reset));
-    p->Set(NVSDK_NGX_Parameter_Jitter_Offset_X, 0.0f);
-    p->Set(NVSDK_NGX_Parameter_Jitter_Offset_Y, 0.0f);
+    // The model input was taken `jitter` Model-resolution pixels from where it sits (AreaJitter); NGX's offset is the
+    // shift of the image the camera would have had, which is the opposite way. Zero for Residual DLAA and with no jitter.
+    p->Set(NVSDK_NGX_Parameter_Jitter_Offset_X, g.directSr ? -jitter.x : 0.0f);
+    p->Set(NVSDK_NGX_Parameter_Jitter_Offset_Y, g.directSr ? -jitter.y : 0.0f);
     p->Set(NVSDK_NGX_Parameter_MV_Scale_X, 1.0f);
     p->Set(NVSDK_NGX_Parameter_MV_Scale_Y, 1.0f);
     p->Set(NVSDK_NGX_Parameter_FrameTimeDeltaInMsec,
@@ -760,6 +789,12 @@ ID3D12Resource* Stabilize(Generation& g, DlssNr_Dx12& shader, ID3D12GraphicsComm
         return nullptr;
     }
     g.temporalOutput.To(cmd, Srv);
+    if (g.directSr)
+    {
+        // The output-size carrier is decoded by the Direct DLSS SR resolve itself.
+        g.reset = false;
+        return g.temporalOutput.Get();
+    }
     Constants decode {};
     decode.Mode = 38u;
     decode.Width = g.workWidth;
@@ -803,7 +838,8 @@ enum class Began
 // Called before recording the normal input and exposure path.
 Began Begin(DlssNr_Dx12& shader, ID3D12GraphicsCommandList* cmd, ID3D12Device* device, DXGI_FORMAT format,
             unsigned width, unsigned height, unsigned workWidth, unsigned workHeight, float modelScale,
-            const DlssNrFrameInfo& frame, bool temporal, bool haveDepth, const DlssNr::Spatial::Layout* layout)
+            const DlssNrFrameInfo& frame, bool temporal, bool haveDepth, const DlssNr::Spatial::Layout* layout,
+            bool wantDirectSr = false, bool directSrPerf = false)
 {
     auto& state = GetState();
     g_used = true;
@@ -818,11 +854,15 @@ Began Begin(DlssNr_Dx12& shader, ID3D12GraphicsCommandList* cmd, ID3D12Device* d
     }
     const auto& cfg = *Config::Instance();
     using namespace DlssNr::SuperiorScaling;
-    const unsigned preset = PresetChoice().Select(cfg.DlssNrSuperiorScalingPreset.value_or_default(),
-                                                  cfg.DlssNrModelResolutionAuto.value_or_default(),
-                                                  cfg.DlssNrWorkingScale.value_or_default(), modelScale);
+    // Direct DLSS SR asks for its own model (E for a CNN preference: no resident second feature or motion probe, K stays,
+    // the cheaper variant runs D) and leaves PresetChoice's D/E latch alone, so a later switch back finds it as it was.
+    const unsigned preset = wantDirectSr ? DirectSrPreset(cfg.DlssNrSuperiorScalingPreset.value_or_default(), directSrPerf)
+                                         : PresetChoice().Select(cfg.DlssNrSuperiorScalingPreset.value_or_default(),
+                                                                 cfg.DlssNrModelResolutionAuto.value_or_default(),
+                                                                 cfg.DlssNrWorkingScale.value_or_default(), modelScale);
     const bool shaping = temporal;
     temporal = shaping && preset != NoPrivateDlss;
+    const bool direct = wantDirectSr && temporal;
     if (auto* previous = state.current.get())
     {
         const bool ngxGone = (previous->feature || previous->parameters) && !NgxAlive(previous->ngxEpoch);
@@ -833,8 +873,12 @@ Began Begin(DlssNr_Dx12& shader, ID3D12GraphicsCommandList* cmd, ID3D12Device* d
             previous->workWidth != workWidth || previous->workHeight != workHeight || previous->format != format ||
             previous->inverted != frame.DepthInverted || previous->beforeSr != frame.BeforeUpscale ||
             previous->packed != (layout != nullptr) || (layout && previous->layout != *layout);
-        const bool selectionChanged = previous->temporal != temporal || previous->preset != preset;
-        if (!ngxGone && !geometryChanged && haveDepth && previous->PrivateReady() &&
+        // A switch between Direct DLSS SR and Residual DLAA (or between its two variants) builds a new generation: the
+        // feature, its output size and its textures differ, and nothing is re-created inside a live generation.
+        const bool directChanged = previous->directSr != direct || previous->directSrPerf != (direct && directSrPerf);
+        const bool selectionChanged =
+            previous->temporal != temporal || previous->preset != preset || directChanged;
+        if (!ngxGone && !geometryChanged && !directChanged && haveDepth && previous->PrivateReady() &&
             (previous->actualPreset == CnnD || previous->actualPreset == CnnE))
         {
             const auto now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -866,6 +910,8 @@ Began Begin(DlssNr_Dx12& shader, ID3D12GraphicsCommandList* cmd, ID3D12Device* d
         g.inverted = frame.DepthInverted;
         g.beforeSr = frame.BeforeUpscale;
         g.temporal = temporal;
+        g.directSr = direct;
+        g.directSrPerf = direct && directSrPerf;
         g.shaping = shaping;
         g.packed = layout != nullptr;
         if (layout)
@@ -928,6 +974,9 @@ Began Begin(DlssNr_Dx12& shader, ID3D12GraphicsCommandList* cmd, ID3D12Device* d
         if (const auto created = CreateTemporal(g, shader, cmd); created != Created::Ok)
         {
             g.privateFailed = true;
+            // Direct DLSS SR that cannot be created here: the next generation is Residual DLAA, with the reason shown
+            if (g.directSr && created != Created::SrUnavailable)
+                state.directCreateFailed = true;
             if (created == Created::SrUnavailable)
             {
                 state.srUnavailable = true;
@@ -949,6 +998,8 @@ Began Begin(DlssNr_Dx12& shader, ID3D12GraphicsCommandList* cmd, ID3D12Device* d
             if (++g.waitedFrames > kCreationWaitFrames)
             {
                 g.privateFailed = true;
+                if (g.directSr)
+                    state.directCreateFailed = true;
                 Say("Private DLSS creation was not submitted. Using the current NR edit.");
             }
             return Began::Run;
@@ -959,7 +1010,8 @@ Began Begin(DlssNr_Dx12& shader, ID3D12GraphicsCommandList* cmd, ID3D12Device* d
                                        : "This DLSS version does not have the selected model; it runs its own default "
                                          "model instead.");
     }
-    UpdateResidentCnn(g, cmd, frame);
+    if (!g.directSr)
+        UpdateResidentCnn(g, cmd, frame);
     return Began::Run;
 }
 

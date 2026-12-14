@@ -34,6 +34,16 @@ int main()
     Check(TransferLogName(Transfer, Resolve::None, 0).rfind("matched residual", 0) == 0,
           "selected but not resolving is still matched residual, and says so");
 
+    Check(TransferLogName(Transfer, Resolve::DirectSr, 6) == "Superior Scaling (Direct DLSS SR, private DLSS preset 6)",
+          "Direct DLSS SR names the preset that runs");
+    {
+        ResolveHold hold;
+        Resolve shown = Resolve::None;
+        for (unsigned i = 0; i < ResolveHold::kFrames; ++i)
+            shown = hold.Update(Resolve::DirectSr);
+        Check(shown == Resolve::DirectSr, "Direct DLSS SR is held like the others");
+    }
+
     // The hold: a state alternating frame by frame never reaches the log; one that lasts kFrames frames does
     {
         ResolveHold hold;

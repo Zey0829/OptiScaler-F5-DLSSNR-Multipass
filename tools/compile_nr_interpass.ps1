@@ -175,6 +175,13 @@ try {
     Build $live "CSMain" ($packedRaw + @("-D", "DLSSNR_SUPERIOR_HOST_CACHED=1")) "host_resolve_cached_packed_guided_raw"
     Build (Join-Path $shaders "superior/WarpCache.hlsl") "CSMain" @() "host_warp_cache"
 
+    # Direct DLSS SR (SuperiorMode 0): new blobs only, built from the same sources through a new define or new files; none of
+    # the blobs above depends on them. One host resolve serves SDR and HDR (it reads the passthrough flag at run time; the
+    # SDR loop attribute the other host variants use only matters for code Direct DLSS SR never runs).
+    Build (Join-Path $private "PrivateEncodeDirect.hlsl") "PrivateEncodeDirect" @() "private_encode_direct"
+    Build (Join-Path $shaders "superior/AreaJitter.hlsl") "AreaJitterMain" @() "dlssnr_superior_area_jitter"
+    Build $live "CSMain" @("-D", "DLSSNR_SUPERIOR_HOST_RESOLVE=1", "-D", "DLSSNR_SUPERIOR_DIRECT_SR=1") "host_resolve_direct"
+
     # Every shipped blob must come from this script, and nothing else may sit beside them.
     $shipped = @(Get-ChildItem $out -Filter "*_Shader.cso" | ForEach-Object { $_.Name -replace '_Shader\.cso$', '' })
     $orphans = @($shipped | Where-Object { $built -notcontains $_ })

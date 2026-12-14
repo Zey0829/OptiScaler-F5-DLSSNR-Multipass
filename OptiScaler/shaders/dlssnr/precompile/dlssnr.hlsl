@@ -106,7 +106,9 @@ cbuffer Params : register(b0)
 #if defined(DLSSNR_SUPERIOR_HOST_RESOLVE)
 #define gMode 1u
 #define gTransfer 11u
-#if defined(DLSSNR_SUPERIOR_HOST_RAW)
+#if defined(DLSSNR_SUPERIOR_DIRECT_SR)
+#define gGuideHeight 2u
+#elif defined(DLSSNR_SUPERIOR_HOST_RAW)
 #define gGuideHeight 1u
 #else
 #define gGuideHeight 0u
@@ -2067,7 +2069,11 @@ void CSMain(uint3 id : SV_DispatchThreadID, uint3 groupId : SV_GroupID, uint3 gr
         const float3 nativeLinear = gPassthrough != 0 ? saturate(original)
             : (ProxyCurve(gReversibleMode) == kCurveKnee ? saturate(SoftKnee(original)) : ProxyEncode(original));
         const float3 nativeRaw = gPassthrough != 0 ? nativeLinear : LinearToSrgb(nativeLinear);
+#if defined(DLSSNR_SUPERIOR_DIRECT_SR)
+        const float3 rawEdit = SuperiorDirectSrEdit(cmpUv, nativeRaw, normScale, originalLuma);
+#else
         const float3 rawEdit = SuperiorGuidedEdit(cmpUv, nativeRaw);
+#endif
         proxy = nativeLinear;
         model = gPassthrough != 0 ? nativeRaw + rawEdit : SrgbToLinear(nativeRaw + rawEdit);
         modelDirect = model;
