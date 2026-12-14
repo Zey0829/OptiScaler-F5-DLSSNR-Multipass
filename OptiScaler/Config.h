@@ -406,6 +406,9 @@ class Config
     CustomOptional<std::string> DlssNrWeightsSetB { std::string() };
     // Live kernel set: a folder in OptiScaler\nr_kernels, empty or auto = Base (the model DLL's own).
     CustomOptional<std::string> DlssNrKernelSet { std::string() };
+    // Shows the register controls of the Kernels page's Parts card. Off hides only the editing: a saved "My ..." set
+    // still runs when chosen.
+    CustomOptional<bool> DlssNrKernelRegEditing { false };
     CustomOptional<float> DlssNrIntensity { 1.0f };
     // 0 default (standard), 1 natural, 2 cinematic -- the model's own processing profiles.
     CustomOptional<uint32_t> DlssNrStyle { 0 };

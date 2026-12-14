@@ -74,6 +74,8 @@ DirectX 12 (kernel sets work in DirectX 12 games only).
 
 A set whose set.txt says `host_kernels=1` (the "Base" pack, for RTX 40 and RTX 50) has no module files and no weights:
 its containers are the loaded model DLL's own, its weights stay the DLL's, and the fp8 renaming calls are not skipped.
+The register controls of the Kernels page's Parts card are off until the player ticks "Edit registers (advanced)" (`[DlssNr] KernelRegEditing`); turning
+it off hides only the editing, a saved "My ..." set still runs when chosen.
 A recipe on top of it (`based_on=Base`, `reg.<part>=<registers>`) replaces only the modules it edits; the kernels it
 edits are the `_fp8` ones. Its `ptx.<module>.89` / `.120` lines name sources written for that architecture, compiled as
 they are (a 120 line is not retargeted from sm_86). A module with no line for the GPU's architecture cannot be edited.

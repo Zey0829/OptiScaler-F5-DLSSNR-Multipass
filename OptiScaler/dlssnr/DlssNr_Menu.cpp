@@ -1003,12 +1003,22 @@ static void KernelPartsCard(Config* config, float menuResScale)
         return;
     }
 
-    ImGui::TextWrapped("%s", table.locked ? "What each part of the network runs."
-                                          : "What each part of the network runs. Registers are the only setting here.");
+    // Editing is opt-in: most players never need it. Off shows the table as for a locked set; the chosen set is not
+    // touched, so a saved "My ..." set keeps running
+    bool regEditing = config->DlssNrKernelRegEditing.value_or_default();
+    if (Ui::Checkbox("Edit registers (advanced)", &regEditing))
+        config->DlssNrKernelRegEditing = regEditing;
+    HelpMarker("Shows the controls that change how many registers each part of the network may use. Most players never "
+               "need this. Turning it off only hides the controls: the kernel set you chose keeps running.");
+    const bool canEdit = regEditing && !table.locked;
+    ImGui::TextWrapped("%s", !canEdit ? "What each part of the network runs."
+                                      : "What each part of the network runs. Registers are the only setting here.");
     HelpMarker(
         "Registers: fast memory each thread may use. Used and Spills are what the compiler really did; Blocks is "
         "how many fit one core of this GPU at once.");
-    if (!table.locked && ImGui::TreeNodeEx("How to use, and is it safe?", ImGuiTreeNodeFlags_DefaultOpen))
+    if (!regEditing)
+        ImGui::TextDisabled("Turn on to change registers. Most players never need this.");
+    if (canEdit && ImGui::TreeNodeEx("How to use, and is it safe?", ImGuiTreeNodeFlags_DefaultOpen))
     {
         ImGui::TextWrapped("1. Turn Neural Rendering off.");
         ImGui::TextWrapped(table.host ? "2. Type a number in a row and press Enter (64 to 255). It is saved as "
@@ -1051,7 +1061,7 @@ static void KernelPartsCard(Config* config, float menuResScale)
         // Not for Base (its kernels have no other GPU's limits) and not when no row can be edited
         const bool anyEditable =
             std::any_of(table.rows.begin(), table.rows.end(), [](const Row& r) { return r.editable; });
-        if (!table.host && anyEditable)
+        if (canEdit && !table.host && anyEditable)
         {
             if (Ui::BeginCombo("Registers", shownName))
             {
@@ -1095,17 +1105,17 @@ static void KernelPartsCard(Config* config, float menuResScale)
             ImGui::TableNextColumn();
             ImGui::TextUnformatted(r.format.empty() ? "-" : r.format.c_str());
             ImGui::TableNextColumn();
-            if (!r.editable)
+            if (!canEdit || !r.editable)
             {
-                // No source for this part's kernels: its value is shown as text, nothing to edit
-                ImGui::TextDisabled("%s%s", r.own.c_str(), r.lockWhy.empty() ? "" : " (locked)");
-                if (ImGui::IsItemHovered())
+                // Editing off, or no source for this part's kernels: its value is shown as text, nothing to edit
+                ImGui::TextDisabled("%s%s", r.own.c_str(), canEdit && !r.lockWhy.empty() ? " (locked)" : "");
+                if (canEdit && ImGui::IsItemHovered())
                     ImGui::SetTooltip("%s", r.lockWhy.empty()
                                                 ? "No source for this part's kernels in this set: it cannot be edited."
                                                 : r.lockWhy.c_str());
                 // A value stored for it (an older recipe, or a file edited by hand) is not applied: it is said, and
                 // Reset takes it out
-                if (r.regs || r.src)
+                if (canEdit && (r.regs || r.src))
                 {
                     ImGui::SameLine();
                     ImGui::TextDisabled("(stored: %s, not applied)",
@@ -1195,7 +1205,7 @@ static void KernelPartsCard(Config* config, float menuResScale)
         g_partsWriteNote = why;
     }
 
-    if (nrOn)
+    if (nrOn && canEdit)
         ImGui::TextDisabled("Turn off Neural Rendering to change the kernel set.");
     std::string text;
     int code = Status(text);
@@ -1208,7 +1218,7 @@ static void KernelPartsCard(Config* config, float menuResScale)
         ImGui::TextColored(amber, "%s", text.c_str());
     // "Kept the old value" after a refused compile is remembered on disk: Try again forgets it. A note that trying
     // again cannot change (no source for a part, not this GPU) comes without the button.
-    if (code == 3 && !nrOn && Ui::SmallButton("Try again"))
+    if (code == 3 && !nrOn && canEdit && Ui::SmallButton("Try again"))
     {
         DlssNr::KernelRegs::TryAgain(chosen);
         DlssNr::KernelSet::NoteSwitch();
@@ -1226,7 +1236,7 @@ static void KernelPartsCard(Config* config, float menuResScale)
         // Each different reason once (parts locked for another reason say that one too)
         std::vector<std::string> said;
         for (const auto& r : table.rows)
-            if (!r.lockWhy.empty() && std::find(said.begin(), said.end(), r.lockWhy) == said.end())
+            if (canEdit && !r.lockWhy.empty() && std::find(said.begin(), said.end(), r.lockWhy) == said.end())
             {
                 said.push_back(r.lockWhy);
                 ImGui::TextDisabled("%s", r.lockWhy.c_str());

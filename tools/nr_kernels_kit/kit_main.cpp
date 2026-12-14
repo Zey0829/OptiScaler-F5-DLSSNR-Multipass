@@ -303,7 +303,8 @@ void Usage()
     Say("nr_kernels_kit: builds the editable Base kernels for OptiScaler's Kernels page from your own DLL.\n"
         "  nr_kernels_kit.exe --dll <nvngx_dlssnr.dll> --out <OptiScaler folder> [--ptxas-wheel <wheel file>] [--no-ptxas]\n"
         "The DLL is the signed NVIDIA 310.9.16 or the ShortFuse compat FP16 build of it. The compiler is NVIDIA's own\n"
-        "(PyPI nvidia-cuda-nvcc 13.4.92), downloaded here and checked by SHA-256; --ptxas-wheel uses a copy you have.");
+        "(PyPI nvidia-cuda-nvcc 13.4.92), downloaded here and checked by SHA-256; --ptxas-wheel uses a copy you have.\n"
+        "The kit is only needed for register editing, which is turned on in the Kernels page (Edit registers).");
 }
 
 int Run(int argc, wchar_t** argv)
