@@ -20,6 +20,8 @@ namespace DlssNr::Superior::Bytecode
 #include "precompile/dlssnr_superior_resolve_Shader.h"
 #include "precompile/dlssnr_superior_sdr_Shader.h"
 #include "precompile/private_encode_Shader.h"
+#include "precompile/private_encode_direct_Shader.h"
+#include "precompile/dlssnr_superior_area_jitter_Shader.h"
 #include "precompile/private_fade_Shader.h"
 #include "precompile/private_cnn_motion_Shader.h"
 #include "precompile/private_ghost_clear_Shader.h"
@@ -137,7 +139,7 @@ bool DlssNr_Dx12::DispatchSuperiorPass(ID3D12GraphicsCommandList* InCmdList,
     using namespace DlssNr::Superior::Bytecode;
     using namespace DlssNr::Superior;
     const bool privatePass = InConstants.Mode >= DlssNrMode_SuperiorCarrierMotion &&
-                             InConstants.Mode <= DlssNrMode_PrivateGhostDecodeSeed;
+                             InConstants.Mode <= DlssNrMode_AreaJitter;
     ID3D12PipelineState* pipeline = privatePass ? nullptr : SuperiorPipeline(InConstants, InSource);
     const auto get = [&](unsigned index, const void* blob, size_t size)
     {
@@ -169,9 +171,10 @@ bool DlssNr_Dx12::DispatchSuperiorPass(ID3D12GraphicsCommandList* InCmdList,
             { private_ghost_rings_inplace_cso, sizeof(private_ghost_rings_inplace_cso) },
             { private_ghost_bias_cso, sizeof(private_ghost_bias_cso) },
             { private_ghost_decode_seed_cso, sizeof(private_ghost_decode_seed_cso) },
+            { private_encode_direct_cso, sizeof(private_encode_direct_cso) },
+            { dlssnr_superior_area_jitter_cso, sizeof(dlssnr_superior_area_jitter_cso) },
         };
-        static_assert(std::size(privateBlobs) ==
-                      DlssNrMode_PrivateGhostDecodeSeed - DlssNrMode_SuperiorCarrierMotion + 1);
+        static_assert(std::size(privateBlobs) == DlssNrMode_AreaJitter - DlssNrMode_SuperiorCarrierMotion + 1);
         static_assert(sizeof(_superiorPipeline) / sizeof(_superiorPipeline[0]) >= 16u + std::size(privateBlobs));
         const unsigned index = InConstants.Mode - DlssNrMode_SuperiorCarrierMotion;
         pipeline = get(16u + index, privateBlobs[index].data, privateBlobs[index].bytes);
@@ -292,6 +295,7 @@ namespace DlssNr::Superior::HostBytecode
 #include "precompile/host_cached_packed_hdr4_Shader.h"
 #include "precompile/host_cached_packed_hdr6_Shader.h"
 #include "precompile/host_warp_cache_Shader.h"
+#include "precompile/host_resolve_direct_Shader.h"
 } // namespace DlssNr::Superior::HostBytecode
 
 ID3D12PipelineState* DlssNr_Dx12::SuperiorResolvePipeline(const DlssNrConstants& params, bool rawAnswer, bool guidedRaw,
@@ -397,6 +401,19 @@ bool DlssNr_Dx12::BuildSuperiorWarpCache(ID3D12GraphicsCommandList* cmd, unsigne
     cmd->SetComputeRootDescriptorTable(0, heap.GetTableGPUStart());
     cmd->Dispatch((std::max(11u, std::max(width, height)) + 7u) / 8u, 1, 1);
     return true;
+}
+
+ID3D12PipelineState* DlssNr_Dx12::SuperiorDirectResolvePipeline()
+{
+    using namespace DlssNr::Superior::HostBytecode;
+    if (!_superiorDirectResolveAttempted)
+    {
+        _superiorDirectResolveAttempted = true;
+        if (!CreateComputePipeline(_device, &_superiorDirectResolve, host_resolve_direct_cso,
+                                   sizeof(host_resolve_direct_cso), nullptr))
+            LOG_WARN("Superior Scaling Direct DLSS SR resolve PSO creation failed");
+    }
+    return _superiorDirectResolve;
 }
 
 ID3D12PipelineState* DlssNr_Dx12::SuperiorRawLowPipeline()

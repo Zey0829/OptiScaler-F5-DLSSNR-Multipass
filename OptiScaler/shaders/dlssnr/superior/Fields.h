@@ -31,7 +31,8 @@ template <class C> inline void SetResolveFlags(C& c, bool lowField, bool rawAnsw
 // Direct DLSS SR resolve (SuperiorMode 0, HostResolve.hlsli SUPERIOR_DIRECT_SR): GuideHeight 2 marks the decoded
 // carrier at output size. The soft-edge strength travels as float bits in ExposureSourceWidth (the field mode 1 uses
 // for the guided range), native detail in MvScaleX, "cheaper variant" in MvScaleY.
-template <class C> inline void SetDirectSrResolve(C& c, bool lowField, float sharpness, float nativeDetail, bool cheaper)
+template <class C>
+inline void SetDirectSrResolve(C& c, bool lowField, float sharpness, float nativeDetail, bool cheaper)
 {
     c.GuideWidth = lowField ? 1u : 0u;
     c.GuideHeight = 2u;

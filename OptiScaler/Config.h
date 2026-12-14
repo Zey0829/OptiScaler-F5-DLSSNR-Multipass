@@ -589,7 +589,8 @@ class Config
     // Private SR preference: No DLSS=0, CNN=1 (D/E), Transformer=11 (K).
     CustomOptional<uint32_t> DlssNrSuperiorScalingPreset { 1 };
     // Superior Scaling mode: 1 = Residual DLAA (the existing one), 0 = Direct DLSS SR (the private DLSS super-resolves
-    // from the Model resolution to native; DirectX 12, below 100% only, otherwise mode 1 runs). Any other value reads as 1.
+    // from the Model resolution to native; DirectX 12, below 100% only, otherwise mode 1 runs). Any other value reads
+    // as 1.
     CustomOptional<uint32_t> DlssNrSuperiorMode { 1 };
     // Direct DLSS SR: sub-pixel jitter of the model input, so the private DLSS gets new samples every frame.
     CustomOptional<bool> DlssNrSuperiorJitter { true };

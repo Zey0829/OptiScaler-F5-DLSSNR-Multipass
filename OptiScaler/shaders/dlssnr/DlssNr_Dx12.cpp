@@ -3562,6 +3562,8 @@ DlssNr_Dx12::~DlssNr_Dx12()
         _superiorRawLow->Release();
     if (_superiorWarpCache)
         _superiorWarpCache->Release();
+    if (_superiorDirectResolve)
+        _superiorDirectResolve->Release();
     for (auto* pipeline : _superiorNormalResolve)
         if (pipeline)
             pipeline->Release();
@@ -5479,6 +5481,25 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
         }
     }
 
+    // Direct DLSS SR (SuperiorMode 0): whether this frame can run it, and why not when it cannot. Mode 1 never reads
+    // it.
+    DlssNr::SuperiorScaling::DirectSrInput directIn;
+    DlssNr::SuperiorScaling::JitterPair directJitter;
+    DlssNr::SuperiorScaling::JitterWhy directJitterWhy = DlssNr::SuperiorScaling::JitterWhy::UserOff;
+    const bool directPerf = cfg.DlssNrSuperiorDirectSrPerf.value_or_default();
+    if (superior)
+    {
+        directIn.mode = cfg.DlssNrSuperiorMode.value_or_default();
+        directIn.savedPreset = cfg.DlssNrSuperiorScalingPreset.value_or_default();
+        directIn.srUnavailable = superiorState.srUnavailable;
+        directIn.haveDepth = depth && guides.depth.valid();
+        directIn.compressed = superiorPacked;
+        directIn.supersampled = superiorSupersample;
+        directIn.workW = workWidth;
+        directIn.workH = workHeight;
+        directIn.width = width;
+        directIn.height = height;
+    }
     if (superior)
     {
         ResTrack_Dx12::HookLateNrQueue(device);
@@ -5487,9 +5508,10 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
                                                                        modelWidth, modelHeight);
         const unsigned superiorW = superiorPacked ? modelWidth : superiorSupersample ? width : workWidth;
         const unsigned superiorH = superiorPacked ? modelHeight : superiorSupersample ? height : workHeight;
-        if (SuperiorRun::Begin(*this, cmdList, device, colourFormat, width, height, superiorW, superiorH, workScale,
-                               frame, temporal, depth && guides.depth.valid(),
-                               superiorPacked ? &EdgeCompression::Layout() : nullptr) != SuperiorRun::Began::Run)
+        if (SuperiorRun::Begin(
+                *this, cmdList, device, colourFormat, width, height, superiorW, superiorH, workScale, frame, temporal,
+                depth && guides.depth.valid(), superiorPacked ? &EdgeCompression::Layout() : nullptr,
+                DlssNr::SuperiorScaling::DirectSrWanted(directIn), directPerf) != SuperiorRun::Began::Run)
         {
             device->Release();
             return;
@@ -6459,11 +6481,28 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
             down.ReversibleMode = cfg.DlssNrReversibleMode.value_or_default();
             if (superior)
             {
+                // Direct DLSS SR moves the area footprint by this frame's sub-pixel jitter, so the private DLSS can
+                // fill in the pixels between. Only while that generation is ready to run; the same value reaches its
+                // evaluate.
+                const auto* directGeneration = superiorState.current.get();
+                directJitterWhy = DlssNr::SuperiorScaling::DirectSrJitterWhy(
+                    cfg.DlssNrSuperiorJitter.value_or_default(), frame.BeforeUpscale, g_nr.heldActive, workWidth,
+                    workHeight, width, height);
+                if (directGeneration && directGeneration->directSr && directGeneration->PrivateReady() &&
+                    directIn.haveDepth)
+                    directJitter = DlssNr::SuperiorScaling::DirectSrJitter(
+                        cfg.DlssNrSuperiorJitter.value_or_default(), frame.BeforeUpscale, g_nr.heldActive, workWidth,
+                        workHeight, width, height, g_frames);
                 DlssNr::Superior::DlssNrConstants area {};
                 area.Mode = 2u;
                 area.Width = workWidth;
                 area.Height = workHeight;
                 area.DirectResolveFlags = DlssNr::SuperiorScaling::ShaderFlag;
+                if (directJitter.x != 0.0f || directJitter.y != 0.0f)
+                {
+                    area.Mode = DlssNr::Superior::DlssNrMode_AreaJitter;
+                    DlssNr::Superior::Fields::SetAreaJitter(area, directJitter.x, directJitter.y);
+                }
                 superiorInputReady = DispatchSuperiorPass(cmdList, area, modelInput, nullptr, nullptr, nullptr, nullptr,
                                                           nullptr, g_nr.colorSmall, nullptr);
             }
@@ -7714,23 +7753,42 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
                                                           g.packed ? EdgeCompression::depth : nullptr,
                                                           g.packed ? EdgeCompression::motion : nullptr,
                                                           { spatialGuideLayout.modelW, spatialGuideLayout.modelH },
-                                                          SuperiorDepthPrecision(guideDesc.Format))
+                                                          SuperiorDepthPrecision(guideDesc.Format), directJitter)
                                  : nullptr;
             const bool signedResidual = residual != nullptr;
+            // Direct DLSS SR: the private DLSS gave an output-size carrier; its own resolve decodes it (no band gains,
+            // no low field: those are Residual DLAA's shaping).
+            const bool directRan = signedResidual && g.directSr;
             if (!residual)
                 residual = answer;
             const auto gains = DlssNr::SuperiorScaling::BlockGains(cfg, superiorCovered, superiorCompleted,
                                                                    superiorGainScales, SuperiorGainRuntime(cfg));
-            auto* low = residual && (gains.high != 1.0f || gains.low != 1.0f)
+            auto* low = residual && !directRan && (gains.high != 1.0f || gains.low != 1.0f)
                             ? SuperiorRun::FinalLow(g, *this, cmdList, shapingProxy, residual, signedResidual)
                             : nullptr;
-            DlssNr::Superior::Fields::SetBandGains(resolveParams, gains.high, gains.low);
-            DlssNr::SuperiorScaling::SetGuidedRange(resolveParams, workScale);
-            // A raw NR answer when temporal stabilization is inactive, else the decoded signed DLSS residual.
-            DlssNr::Superior::Fields::SetResolveFlags(resolveParams, low != nullptr, !signedResidual);
-            auto* pso = SuperiorResolvePipeline(resolveParams, !signedResidual, !signedResidual && g.shaping, g.packed,
-                                                g.warpCache.Get() != nullptr);
-            const bool lowReady = (gains.high == 1.0f && gains.low == 1.0f) || low != nullptr;
+            ID3D12PipelineState* pso = nullptr;
+            if (directRan)
+            {
+                // The quality variant also hands the resolve the Model-resolution NR answer (t5), which keeps untouched
+                // areas such as a HUD from taking the private DLSS's edit; the cheaper variant does not.
+                low = directPerf ? nullptr : answer;
+                DlssNr::Superior::Fields::SetDirectSrResolve(
+                    resolveParams, low != nullptr,
+                    DlssNr::SuperiorScaling::DirectSrSharpness(cfg.DlssNrSuperiorDirectSrSharpness.value_or_default()),
+                    DlssNr::SuperiorScaling::NativeDetail(cfg.DlssNrSuperiorNativeDetail.value_or_default()),
+                    directPerf);
+                pso = SuperiorDirectResolvePipeline();
+            }
+            else
+            {
+                DlssNr::Superior::Fields::SetBandGains(resolveParams, gains.high, gains.low);
+                DlssNr::SuperiorScaling::SetGuidedRange(resolveParams, workScale);
+                // A raw NR answer when temporal stabilization is inactive, else the decoded signed DLSS residual.
+                DlssNr::Superior::Fields::SetResolveFlags(resolveParams, low != nullptr, !signedResidual);
+                pso = SuperiorResolvePipeline(resolveParams, !signedResidual, !signedResidual && g.shaping, g.packed,
+                                              g.warpCache.Get() != nullptr);
+            }
+            const bool lowReady = directRan || (gains.high == 1.0f && gains.low == 1.0f) || low != nullptr;
             if (residual && lowReady && pso)
                 prepareSkinMask();
             composed = residual && lowReady && pso &&
@@ -7743,11 +7801,24 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
                 SuperiorRun::Composed(frame.SubmissionEpoch);
             using DlssNr::SuperiorScaling::Resolve;
             const Resolve resolved = !composed                           ? Resolve::None
+                                     : directRan                         ? Resolve::DirectSr
                                      : signedResidual                    ? Resolve::PrivateDlss
                                      : g.PrivateReady() && !stabilizable ? Resolve::NoDepth
                                                                          : Resolve::Raw;
             g_nr.superiorResolve = g_nr.superiorResolveHold.Update(resolved);
             g_nr.superiorPreset = g.actualPreset;
+            {
+                auto& live = SuperiorRun::GetState().directSr;
+                live.why = DlssNr::SuperiorScaling::DirectSrDecision(directIn);
+                live.running = directRan && composed;
+                live.perf = directPerf;
+                live.jitter = live.running ? directJitterWhy : DlssNr::SuperiorScaling::JitterWhy::UserOff;
+                live.preset = g.actualPreset;
+                live.workW = workWidth;
+                live.workH = workHeight;
+                live.outW = width;
+                live.outH = height;
+            }
             constexpr const char* kNoDepth =
                 "Temporal stabilization is off: no depth from the game here, so Superior runs without DLSS.";
             if (g_nr.superiorResolve == Resolve::NoDepth)
@@ -7765,6 +7836,12 @@ void DlssNr_Dx12::Dispatch(ID3D12GraphicsCommandList* cmdList, ID3D12Resource* c
             // Without Superior the frame counts as composed whatever the dispatch says, exactly as before.
             composed = dispatched || !superior;
             g_nr.superiorResolve = g_nr.superiorResolveHold.Update(DlssNr::SuperiorScaling::Resolve::None);
+            if (superior)
+            {
+                auto& live = SuperiorRun::GetState().directSr;
+                live = {};
+                live.why = DlssNr::SuperiorScaling::DirectSrDecision(directIn);
+            }
         }
         if (cached)
             composed = true;
@@ -9685,6 +9762,12 @@ std::string DlssNr::SuperiorScaling::Status()
     std::lock_guard<std::recursive_mutex> lock(g_nrMutex);
     const auto& s = SuperiorRun::GetState();
     return s.failure.empty() ? s.status : s.failure;
+}
+
+DlssNr::SuperiorScaling::DirectSrLive DlssNr::SuperiorScaling::DirectSr()
+{
+    std::lock_guard<std::recursive_mutex> lock(g_nrMutex);
+    return SuperiorRun::GetState().directSr;
 }
 
 std::string DlssNr::SuperiorScaling::Unavailable()

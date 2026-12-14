@@ -298,6 +298,52 @@ These small, noisy differences describe only the final stage and do not establis
 whose complete cost must be measured in game. The candidate uses a prepared decoded residual outside the timing window.
 Raw samples: see [validation/README.md](validation/README.md).
 
+## Direct DLSS SR (`SuperiorMode = 0`)
+
+Superior Scaling has two ways to use the private DLSS. **Residual DLAA** (`SuperiorMode = 1`, the default and exactly what
+shipped before) runs it as DLAA on the signed NR edit at the Model resolution and enlarges the steadied edit with the joint
+bilateral resolve. **Direct DLSS SR** (`SuperiorMode = 0`, opt-in, experimental, DirectX 12 only for now) lets the private
+DLSS super-resolve that edit from the Model resolution to the output size itself, with the game's motion and depth, and a
+small sub-pixel shift of the picture NR sees every frame. The idea and the first implementation are TechvibeCoder07's
+([PR #364](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/pull/364)); this port takes only that part and builds it
+on this fork's layers (new shader variants behind new defines, the generation lifecycle, the status line).
+
+How a frame runs in Direct DLSS SR:
+
+1. The output-size proxy is area-downscaled to the Model resolution with the footprint moved by this frame's jitter (the
+   new `AreaJitter.hlsl`; with no jitter the ordinary area pass runs). NR runs on that picture as always.
+2. `PrivateEncodeDirect` packs the NR edit (answer minus proxy) into a soft-shouldered carrier strictly inside (0, 1) after a
+   small proxy-guided anti-speckle, and writes the exact motion for the DLSS.
+3. The private DLSS (created below 100% to the output size, not flagged HDR, unit exposure) turns the carrier into an
+   output-size carrier. The jitter it is given is the one used in step 1, sign reversed.
+4. The resolve variant built with `SUPERIOR_DIRECT_SR` decodes the carrier and adds it to the untouched output-size
+   frame (`HostResolve.hlsli`, `SuperiorDirectSrEdit`): carrier-only deconvolution with the sharpness setting, optional
+   screen-size detail, and a guard that keeps untouched areas (a HUD) from taking the edit, from the Model-resolution NR
+   answer (left out in the cheaper variant).
+
+Keys, all under `[DlssNr]` and clamped at every reader: `SuperiorMode` (0 Direct DLSS SR, anything else = 1),
+`SuperiorJitter` (true), `SuperiorDirectSrPerf` (false), `SuperiorDirectSrSharpness` (0.65, 0 to 1),
+`SuperiorNativeDetail` (0, 0 to 1). The menu has them in the Superior card; the Vulkan routes show "DirectX 12 only for now".
+
+When it falls back to Residual DLAA (the menu line says why, in these words): Compress screen edges is on, Model
+resolution is 100% or more (also supersampling), the private DLSS preset is No DLSS, NVIDIA's DLSS is not available, or the
+game gives no depth that frame (then Neural Rendering runs without DLSS, as in Residual DLAA).
+
+Model and cost: a CNN preference runs preset E (no resident second feature, no motion probe), Transformer stays K (the bias
+mask before the DLSS is kept; the disocclusion repair after it is not, it works at the Model resolution), the cheaper variant
+runs CNN D. The DLSS quality value follows the Model resolution (62% and up Quality, 54% and up Balanced, 40% and up Performance,
+below that Ultra Performance). The jitter is an R2 sequence, full strength from 65% Model resolution, shrinking to about a third at 40%,
+off under 40%, at 100% and above, while the picture is held and when Neural Rendering runs before the game's upscaler.
+
+Not taken from PR #364 on purpose: the intrinsic 4K oracle (mode 2), the changes to mode 1 (shaping, detail recovery, range,
+gamut compression), packed (Compress screen edges) variants and a GPU timer for the pass.
+
+Checks: mode 1 is byte for byte what it was (`tools/compile_nr_interpass.ps1 -Check`, `tools/compile_superior_vk.ps1 -Check`,
+`tests/test_nr_superior_scaling.py`; the diff of the shipped blobs against the release lists only added files), the policy
+(mode selection, every fallback, jitter, quality values, clamps) is in `tests/nr_gpu/superior_policy.cpp`. **Not game-run.**
+Open: the sign of the jitter offset against NVIDIA's convention is unchecked, the model has no jitter input (a shimmer risk),
+and HDR highlights above the proxy's range clip in the carrier.
+
 ## Building
 
 Shaders are embedded in the DLL; no loose HLSL/CSO files are needed. After any change to `precompile/dlssnr.hlsl`,

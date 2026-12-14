@@ -87,7 +87,8 @@ constexpr float DefaultDirectSrSharpness = 0.65f;
 inline float DirectSrSharpness(float value) { return ClampUnit(value, DefaultDirectSrSharpness); }
 inline float NativeDetail(float value) { return ClampUnit(value, 0.0f); }
 
-// Why Direct DLSS SR is not what runs. Everything but Running means mode 1 (or its raw fallback) does, and the menu says so.
+// Why Direct DLSS SR is not what runs. Everything but Running means mode 1 (or its raw fallback) does, and the menu
+// says so.
 enum class DirectSrWhy : uint8_t
 {
     Running,
@@ -144,13 +145,14 @@ inline const char* DirectSrWhyText(DirectSrWhy why)
     case DirectSrWhy::SrUnavailable:
         return "Direct DLSS SR needs NVIDIA's DLSS here. Using Residual DLAA.";
     case DirectSrWhy::NoDepth:
-        return "Direct DLSS SR needs the game's depth, which this frame has none of. Neural Rendering runs without DLSS.";
+        return "Direct DLSS SR needs the game's depth, which this frame has none of. Neural Rendering runs without "
+               "DLSS.";
     default:
         return "";
     }
 }
-// The model Direct DLSS SR asks for: a CNN preference runs E (sharper, and no resident second feature or motion probe as
-// Residual DLAA keeps for its D/E switch), Transformer stays K, and the cheaper variant always runs the fast CNN D.
+// The model Direct DLSS SR asks for: a CNN preference runs E (sharper, and no resident second feature or motion probe
+// as Residual DLAA keeps for its D/E switch), Transformer stays K, and the cheaper variant always runs the fast CNN D.
 inline unsigned DirectSrPreset(unsigned saved, bool perf)
 {
     const auto preference = Preset(saved);
@@ -161,7 +163,10 @@ inline unsigned DirectSrPreset(unsigned saved, bool perf)
     return preference == CnnPreference ? CnnE : preference;
 }
 // The disocclusion field (Transformer K only) costs a pass the cheaper variant leaves out.
-constexpr bool DirectSrNeedsGhostField(unsigned actualPreset, bool perf) { return !perf && actualPreset == TransformerK; }
+constexpr bool DirectSrNeedsGhostField(unsigned actualPreset, bool perf)
+{
+    return !perf && actualPreset == TransformerK;
+}
 // NGX's PerfQualityValue for the creation of a feature that upscales work -> out: 0 max performance, 1 balanced,
 // 2 max quality, 3 ultra performance, 5 DLAA (UltraQuality is left out on purpose).
 inline int DirectSrPerfQuality(unsigned workW, unsigned workH, unsigned outW, unsigned outH)
@@ -202,7 +207,7 @@ inline JitterWhy DirectSrJitterWhy(bool enabled, bool beforeUpscale, bool hold, 
     if (hold)
         return JitterWhy::Hold;
     return std::min(float(workW) / float(nativeW), float(workH) / float(nativeH)) < 0.399f ? JitterWhy::LowScale
-                                                                                            : JitterWhy::Active;
+                                                                                           : JitterWhy::Active;
 }
 // Index n, wrapped at 2^24 frames (about 77 hours at 60 fps) so the double arithmetic never loses its fraction.
 constexpr uint64_t JitterWrap = 16777216ull;
@@ -309,7 +314,8 @@ inline int NormalResolveVariant(bool rawAnswer, bool packed, unsigned passthroug
 // How Superior Scaling resolved a composed frame. None: the ordinary resolve ran (Superior not selected, at 100%
 // without stabilization, or given up on); Raw: its own resolve on NR's answer (No DLSS, or the private DLSS still
 // building); NoDepth: the private DLSS is ready but the frame has no game depth, so the raw answer is resolved;
-// PrivateDlss: the private DLSS's steadied residual; DirectSr: the private DLSS's super-resolved answer (SuperiorMode 0).
+// PrivateDlss: the private DLSS's steadied residual; DirectSr: the private DLSS's super-resolved answer (SuperiorMode
+// 0).
 enum class Resolve : unsigned char
 {
     None,
