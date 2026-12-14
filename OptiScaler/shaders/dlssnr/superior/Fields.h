@@ -30,15 +30,17 @@ template <class C> inline void SetResolveFlags(C& c, bool lowField, bool rawAnsw
 
 // Direct DLSS SR resolve (SuperiorMode 0, HostResolve.hlsli SUPERIOR_DIRECT_SR): GuideHeight 2 marks the decoded
 // carrier at output size. The soft-edge strength travels as float bits in ExposureSourceWidth (the field mode 1 uses
-// for the guided range), native detail in MvScaleX, "cheaper variant" in MvScaleY.
+// for the guided range), native detail in MvScaleX. MvScaleY is 0 for the cheaper variant (the shader's fast path: a
+// 5-tap deconvolution, no guided edge snap, no untouched-area guard) and 1 for the full one; the guard's t5 (the
+// Model-resolution NR answer) is only bound for the full one.
 template <class C>
-inline void SetDirectSrResolve(C& c, bool lowField, float sharpness, float nativeDetail, bool cheaper)
+inline void SetDirectSrResolve(C& c, bool haveWorkAnswer, float sharpness, float nativeDetail, bool cheaper)
 {
-    c.GuideWidth = lowField ? 1u : 0u;
+    c.GuideWidth = (!cheaper && haveWorkAnswer) ? 1u : 0u;
     c.GuideHeight = 2u;
     std::memcpy(&c.ExposureSourceWidth, &sharpness, sizeof(sharpness));
     c.MvScaleX = nativeDetail;
-    c.MvScaleY = cheaper ? 1.0f : 0.0f;
+    c.MvScaleY = cheaper ? 0.0f : 1.0f;
 }
 // Jittered area downscale (mode 54): the jitter in Model-resolution pixels travels in MvScaleX / MvScaleY.
 template <class C> inline void SetAreaJitter(C& c, float x, float y)
