@@ -588,6 +588,17 @@ class Config
     CustomOptional<uint32_t> DlssNrTransfer { 1 }; // 11: Superior Scaling
     // Private SR preference: No DLSS=0, CNN=1 (D/E), Transformer=11 (K).
     CustomOptional<uint32_t> DlssNrSuperiorScalingPreset { 1 };
+    // Superior Scaling mode: 1 = Residual DLAA (the existing one), 0 = Direct DLSS SR (the private DLSS super-resolves
+    // from the Model resolution to native; DirectX 12, below 100% only, otherwise mode 1 runs). Any other value reads as 1.
+    CustomOptional<uint32_t> DlssNrSuperiorMode { 1 };
+    // Direct DLSS SR: sub-pixel jitter of the model input, so the private DLSS gets new samples every frame.
+    CustomOptional<bool> DlssNrSuperiorJitter { true };
+    // Direct DLSS SR: the cheaper variant (fast CNN model, no disocclusion repair, single-read resolve).
+    CustomOptional<bool> DlssNrSuperiorDirectSrPerf { false };
+    // Direct DLSS SR: how much the sharpening of the super-resolved detail does, 0..1.
+    CustomOptional<float> DlssNrSuperiorDirectSrSharpness { 0.65f };
+    // Direct DLSS SR: optional lift of the game's own fine detail on top, 0..1 (0 = off).
+    CustomOptional<float> DlssNrSuperiorNativeDetail { 0.0f };
     // Superior Scaling's private DLSS also steadies NR at 100% Model resolution and above (above: on the answer after
     // it is averaged back to native). Off = the private DLSS runs only below 100%, as before 0.1.39.
     CustomOptional<bool> DlssNrSuperiorAtNative { true };

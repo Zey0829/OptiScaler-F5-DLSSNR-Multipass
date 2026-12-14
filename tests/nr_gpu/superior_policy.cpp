@@ -450,6 +450,110 @@ int main() {
             cfg.DlssNrTransfer.value=mode;
             require(!Enabled(cfg));
         }
+        {
+            // Direct DLSS SR (SuperiorMode 0). Mode 1 is untouched: only the value 0 selects the new one, whatever else is read.
+            for (uint32_t mode : { 1u, 2u, 3u, 99u, UINT32_MAX })
+                require(ClampMode(mode) == ModeResidualDlaa && !DirectSrSelected(mode));
+            require(ClampMode(0) == ModeDirectSr && DirectSrSelected(0));
+            // Out-of-range or NaN readings fall back to the default; the others clamp to 0..1.
+            require(DirectSrSharpness(NAN) == DefaultDirectSrSharpness && DirectSrSharpness(INFINITY) == DefaultDirectSrSharpness);
+            require(DirectSrSharpness(-1.f) == 0.f && DirectSrSharpness(2.f) == 1.f && DirectSrSharpness(.3f) == .3f);
+            require(NativeDetail(NAN) == 0.f && NativeDetail(-3.f) == 0.f && NativeDetail(7.f) == 1.f && NativeDetail(.5f) == .5f);
+
+            DirectSrInput in;
+            in.workW = 2496; in.workH = 1404; in.width = 3840; in.height = 2160; in.haveDepth = true;
+            // The default and every other value of the mode keep mode 1 and report nothing to change.
+            for (uint32_t mode : { 1u, 2u, 99u })
+            {
+                in.mode = mode;
+                require(DirectSrDecision(in) == DirectSrWhy::NotSelected && !DirectSrWanted(in));
+            }
+            in.mode = 0;
+            require(DirectSrDecision(in) == DirectSrWhy::Running && DirectSrWanted(in));
+            in.haveDepth = false;
+            require(DirectSrDecision(in) == DirectSrWhy::NoDepth && DirectSrWanted(in)); // the depth may come back
+            in.haveDepth = true;
+            in.compressed = true;
+            require(DirectSrDecision(in) == DirectSrWhy::Compressed && !DirectSrWanted(in));
+            in.compressed = false;
+            in.supersampled = true;
+            require(DirectSrDecision(in) == DirectSrWhy::AtNative);
+            in.supersampled = false;
+            for (auto size : { std::pair<unsigned, unsigned>{ 3840, 2160 }, { 4000, 2160 }, { 2496, 2400 }, { 0, 1404 }, { 2496, 0 } })
+            {
+                auto at = in;
+                at.workW = size.first; at.workH = size.second;
+                require(DirectSrDecision(at) == DirectSrWhy::AtNative && !DirectSrWanted(at));
+            }
+            require(BelowNative(3840, 1404, 3840, 2160) && BelowNative(2496, 2160, 3840, 2160));
+            in.savedPreset = 0;
+            require(DirectSrDecision(in) == DirectSrWhy::NoPrivateDlss);
+            in.savedPreset = 11;
+            require(DirectSrDecision(in) == DirectSrWhy::Running);
+            in.srUnavailable = true;
+            require(DirectSrDecision(in) == DirectSrWhy::SrUnavailable && !DirectSrWanted(in));
+            in.srUnavailable = false;
+            for (auto why : { DirectSrWhy::Compressed, DirectSrWhy::AtNative, DirectSrWhy::NoPrivateDlss,
+                              DirectSrWhy::SrUnavailable, DirectSrWhy::NoDepth })
+                require(DirectSrWhyText(why)[0] != 0);
+            require(DirectSrWhyText(DirectSrWhy::Running)[0] == 0 && DirectSrWhyText(DirectSrWhy::NotSelected)[0] == 0);
+
+            // The model: CNN asks for E (no D/E switch, so no resident second feature), K stays, cheaper = D.
+            require(DirectSrPreset(1, false) == CnnE && DirectSrPreset(11, false) == TransformerK);
+            require(DirectSrPreset(1, true) == CnnD && DirectSrPreset(11, true) == CnnD);
+            require(DirectSrPreset(0, false) == NoPrivateDlss && DirectSrPreset(0, true) == NoPrivateDlss);
+            require(DirectSrNeedsGhostField(TransformerK, false) && !DirectSrNeedsGhostField(TransformerK, true));
+            require(!DirectSrNeedsGhostField(CnnE, false) && !DirectSrNeedsGhostField(CnnD, false));
+
+            // NGX quality value for work -> output.
+            require(DirectSrPerfQuality(2496, 1404, 3840, 2160) == 2);  // 65%
+            require(DirectSrPerfQuality(2227, 1253, 3840, 2160) == 1);  // 58%
+            require(DirectSrPerfQuality(1920, 1080, 3840, 2160) == 0);  // 50%
+            require(DirectSrPerfQuality(1280, 720, 3840, 2160) == 3);   // 33%
+            require(DirectSrPerfQuality(3840, 2160, 3840, 2160) == 5);  // DLAA
+            require(DirectSrPerfQuality(2381, 1340, 3840, 2160) == 2 && DirectSrPerfQuality(2380, 1339, 3840, 2160) == 1);
+            require(DirectSrPerfQuality(2380, 1300, 3840, 2160) == 1); // the smaller axis decides
+            require(DirectSrPerfQuality(1536, 864, 3840, 2160) == 0 && DirectSrPerfQuality(1535, 863, 3840, 2160) == 3);
+
+            // R2 jitter: inside +-0.5, near zero mean over a window, not repeating over 16 frames, wraps on its index.
+            double sumX = 0, sumY = 0;
+            for (uint64_t i = 0; i < 4096; ++i)
+            {
+                const auto j = JitterAt(i);
+                require(j.x >= -.5f && j.x < .5f && j.y >= -.5f && j.y < .5f);
+                sumX += j.x; sumY += j.y;
+                require(i < 16 || j.x != JitterAt(i - 16).x || j.y != JitterAt(i - 16).y);
+            }
+            require(std::abs(sumX / 4096) < .02 && std::abs(sumY / 4096) < .02);
+            require(JitterAt(JitterWrap).x == JitterAt(0).x && JitterAt(JitterWrap + 5).y == JitterAt(5).y);
+            for (uint64_t i = 0; i < 64; ++i)
+            {
+                const auto h = HaltonAt(i);
+                require(h.x > -.5f && h.x < .5f && h.y > -.5f && h.y < .5f);
+                require(h.x == HaltonAt(i + 16).x && h.y == HaltonAt(i + 16).y);
+            }
+            const auto active = [](bool enabled, bool before, bool hold, unsigned w, unsigned h)
+            { return DirectSrJitterWhy(enabled, before, hold, w, h, 3840, 2160); };
+            require(active(true, false, false, 2496, 1404) == JitterWhy::Active);
+            require(active(false, false, false, 2496, 1404) == JitterWhy::UserOff);
+            require(active(true, true, false, 2496, 1404) == JitterWhy::BeforeSr);
+            require(active(true, false, true, 2496, 1404) == JitterWhy::Hold);
+            require(active(true, false, false, 3840, 2160) == JitterWhy::AtNative);
+            require(active(true, false, false, 1500, 843) == JitterWhy::LowScale); // 39%
+            require(active(true, false, false, 1536, 864) == JitterWhy::Active);   // 40%
+            for (auto why : { JitterWhy::Active, JitterWhy::UserOff, JitterWhy::BeforeSr, JitterWhy::AtNative, JitterWhy::Hold,
+                              JitterWhy::LowScale })
+                require(JitterWhyText(why)[0] != 0);
+            const auto off = DirectSrJitter(false, false, false, 2496, 1404, 3840, 2160, 7);
+            require(off.x == 0.f && off.y == 0.f);
+            const auto held = DirectSrJitter(true, false, true, 2496, 1404, 3840, 2160, 7);
+            require(held.x == 0.f && held.y == 0.f);
+            const auto full = DirectSrJitter(true, false, false, 2496, 1404, 3840, 2160, 7);
+            require(full.x == JitterAt(7).x && full.y == JitterAt(7).y);
+            const auto low = DirectSrJitter(true, false, false, 1536, 864, 3840, 2160, 7);
+            require(std::abs(low.x) < std::abs(full.x) || JitterAt(7).x == 0.f);
+            require(std::abs(low.x - JitterAt(7).x * .35f) < 1e-6f);
+        }
         std::cout << "Superior policy PASS: Main/Small/Default/legacy presets on 310.8 and 310.9, mixed gain blocks "
                      "and schedules, No DLSS / CNN D-E / Transformer K, guides and PSO guards\n";
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
