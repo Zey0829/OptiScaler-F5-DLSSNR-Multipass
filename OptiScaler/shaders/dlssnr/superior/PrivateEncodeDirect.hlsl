@@ -1,5 +1,5 @@
 // Direct DLSS SR (SuperiorMode 0) carrier encode: the signed NR edit at the Model resolution, packed into a soft-shouldered
-// carrier strictly inside (0, 1) (SDR DLSS, no IsHDR flag), after a small proxy-guided 1-pixel anti-speckle. The private DLSS
+// carrier within [0, 1] (SDR DLSS, no IsHDR flag), after a small proxy-guided 1-pixel anti-speckle. The private DLSS
 // then super-resolves this carrier to the output size and HostResolve.hlsli (SUPERIOR_DIRECT_SR) decodes it.
 // A separate entry from PrivateCarrier.hlsl's PrivateEncode, which stays exactly as Residual DLAA uses it.
 #include "PrivateCarrier.hlsl"

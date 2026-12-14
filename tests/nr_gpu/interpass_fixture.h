@@ -16,7 +16,8 @@ struct Runner
     UINT stride;
     UINT64 serial = 0;
     HANDLE event;
-    Runner(bool hardware, UINT descriptors = 8, UINT uavs = 2)
+    UINT srvs = 6; // shader resource slots before the UAVs (a resolve that also reads the skin mask on t6 needs 7)
+    Runner(bool hardware, UINT descriptors = 8, UINT uavs = 2, UINT srvCount = 6) : srvs(srvCount)
     {
         ComPtr<IDXGIFactory4> factory; check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
         ComPtr<IDXGIAdapter1> adapter;
@@ -32,10 +33,10 @@ struct Runner
         check(list->Close()); check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)));
         event = CreateEvent(nullptr, FALSE, FALSE, nullptr); if (!event) throw std::runtime_error("CreateEvent");
         D3D12_DESCRIPTOR_RANGE ranges[2]{};
-        ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; ranges[0].NumDescriptors = 6;
+        ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; ranges[0].NumDescriptors = srvs;
         ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
         ranges[1].NumDescriptors = uavs;
-        ranges[1].OffsetInDescriptorsFromTableStart = 6;
+        ranges[1].OffsetInDescriptorsFromTableStart = srvs;
         D3D12_ROOT_PARAMETER params[2]{};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         params[0].DescriptorTable = {2, ranges};
@@ -96,7 +97,7 @@ struct Runner
         ComPtr<ID3D12PipelineState> p; check(device->CreateComputePipelineState(&d,IID_PPV_ARGS(&p))); return p;
     }
     std::vector<uint32_t> run(ID3D12PipelineState* pso, UINT nw, UINT nh, UINT ww, UINT wh,
-                              const DlssNrConstants& constants, int fixture, bool half, UINT groupWidth = 8,
+                              const DlssNr::Superior::DlssNrConstants& constants, int fixture, bool half, UINT groupWidth = 8,
                               UINT sourceW = 0, UINT sourceH = 0, double* gpuMs = nullptr, int pattern = 0,
                               const std::vector<uint32_t>* lowWords = nullptr, UINT lowW = 0, UINT lowH = 0,
                               UINT groupHeight = 8, ID3D12Resource* metadata = nullptr,
@@ -134,6 +135,11 @@ struct Runner
                     for (int c=0;c<3;++c)
                         v[c]=n==1 ? float(int((x*29+y*17+c*5)%31)-15)*.003f
                                   : .4f+float((x*13+y*7+c*3)%11)*.0001f;
+                    v[3]=.7f;
+                }
+                if (pattern == 4) // Horizontal ramp, the same in every input: a footprint shifted right reads larger values.
+                {
+                    for (int c=0;c<3;++c) v[c]=(x+.5f)/w;
                     v[3]=.7f;
                 }
                 if (pattern == 3) // Translating edges/texture; CPU encoding builds test guides only.
@@ -198,7 +204,7 @@ struct Runner
             list->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
             barrier(suppliedLow.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         }
-        for (int i=0;i<6;++i) {
+        for (UINT i=0;i<srvs;++i) {
             D3D12_SHADER_RESOURCE_VIEW_DESC v{}; v.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;
             v.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D; v.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
             v.Texture2D.MipLevels=1;
@@ -215,8 +221,8 @@ struct Runner
         auto target=resource(d,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         auto unused=resource(d,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         D3D12_UNORDERED_ACCESS_VIEW_DESC u{}; u.Format=d.Format; u.ViewDimension=D3D12_UAV_DIMENSION_TEXTURE2D;
-        device->CreateUnorderedAccessView(target.Get(),nullptr,&u,{cpu.ptr+6*stride});
-        device->CreateUnorderedAccessView(unused.Get(),nullptr,&u,{cpu.ptr+7*stride});
+        device->CreateUnorderedAccessView(target.Get(),nullptr,&u,{cpu.ptr+SIZE_T(srvs)*stride});
+        device->CreateUnorderedAccessView(unused.Get(),nullptr,&u,{cpu.ptr+SIZE_T(srvs+1)*stride});
         auto cb=buffer(sizeof(constants),D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
         void* mapped; check(cb->Map(0,nullptr,&mapped)); std::memcpy(mapped,&constants,sizeof(constants)); cb->Unmap(0,nullptr);
         list->SetComputeRootSignature(root.Get()); ID3D12DescriptorHeap* heaps[]={heap.Get()}; list->SetDescriptorHeaps(1,heaps);

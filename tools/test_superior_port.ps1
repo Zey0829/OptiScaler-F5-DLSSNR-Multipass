@@ -68,7 +68,7 @@ try {
 
     $cpu = @('superior_policy', 'spatial_policy', 'interpass_policy', 'nr_guides_smoke', 'nr_surface_formats_smoke', 'nr_contexts_smoke',
              'nr_superior_vk_rule_smoke')
-    $quality = @('superior_carrier', 'superior_prepare_quality', 'superior_input_quality',
+    $quality = @('superior_carrier', 'superior_direct_sr_warp', 'superior_prepare_quality', 'superior_input_quality',
                  'superior_exposure_quality', 'superior_softknee_quality', 'superior_tall_low_quality',
                  'interpass_low_cache_quality')
     if ($GpuSpatialTiming -or $GpuNativeTemporalTiming) {
@@ -166,7 +166,7 @@ try {
     $candidate = 'OptiScaler/shaders/dlssnr/superior/precompile'
     if ($GpuQuality) {
         foreach ($name in $quality) {
-            if ($name -eq 'superior_carrier') { & "$out/$name.exe" $candidate }
+            if ($name -eq 'superior_carrier' -or $name -eq 'superior_direct_sr_warp') { & "$out/$name.exe" $candidate }
             else { & "$out/$name.exe" $ReferenceShaderDirectory $candidate }
             if ($LASTEXITCODE -ne 0) { throw "GPU comparison failed: $name" }
         }
