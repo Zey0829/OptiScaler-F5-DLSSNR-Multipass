@@ -103,6 +103,7 @@ nr_weights_diff_smoke cabinet.lib
 nr_weights_per_model_smoke
 nr_kernel_set_smoke
 nr_kernel_regs_smoke
+nr_kernels_kit_smoke
 nr_safe_start_smoke
 nr_view_swap_smoke
 nr_kernel_fail_files_smoke

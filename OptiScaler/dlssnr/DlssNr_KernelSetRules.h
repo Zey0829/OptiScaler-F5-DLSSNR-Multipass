@@ -237,6 +237,8 @@ inline Reason PlainReason(const std::string& raw, int sm)
         const std::string gen = GpuGeneration(sm);
         return { "this GPU has no kernels in this set" + (gen.empty() ? std::string() : " (" + gen + ")"), false };
     }
+    if (has("needs the ShortFuse compat"))
+        return { "this set needs the compat FP16 model DLL; the signed NVIDIA DLL runs the Base kernels only", false };
     if (has("another model DLL build"))
         return { "this set was made for another build of the model DLL", false };
     if (has("not the known base") || has("unexpected bytes") || has("SizeofResource") || has("weights hook"))

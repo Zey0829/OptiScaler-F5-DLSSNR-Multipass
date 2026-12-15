@@ -1514,6 +1514,7 @@ void Config::ReadDlssNr()
     DlssNrWeightsSetA.set_from_config(readString("DlssNr", "WeightsSetA"));
     DlssNrWeightsSetB.set_from_config(readString("DlssNr", "WeightsSetB"));
     DlssNrKernelSet.set_from_config(readString("DlssNr", "KernelSet"));
+    DlssNrKernelRegEditing.set_from_config(readBool("DlssNr", "KernelRegEditing"));
     DlssNrIntensity.set_from_config(readFloat("DlssNr", "Intensity"));
     DlssNrStyle.set_from_config(readUInt("DlssNr", "Style"));
     DlssNrPass2Preset.set_from_config(readUInt("DlssNr", "Pass2Preset"));
@@ -1856,6 +1857,7 @@ static void WriteDlssNr(Config& c, CSimpleIniA& out)
     out.SetValue("DlssNr", "WeightsSetA", c.DlssNrWeightsSetA.value_for_config_or("").c_str());
     out.SetValue("DlssNr", "WeightsSetB", c.DlssNrWeightsSetB.value_for_config_or("").c_str());
     out.SetValue("DlssNr", "KernelSet", c.DlssNrKernelSet.value_for_config_or("").c_str());
+    out.SetValue("DlssNr", "KernelRegEditing", GetBoolValue(c.DlssNrKernelRegEditing.value_for_config()).c_str());
     out.SetValue("DlssNr", "Intensity", GetFloatValue(c.DlssNrIntensity.value_for_config()).c_str());
     out.SetValue("DlssNr", "Style", GetIntValue(c.DlssNrStyle.value_for_config()).c_str());
     out.SetValue("DlssNr", "Pass2Preset",

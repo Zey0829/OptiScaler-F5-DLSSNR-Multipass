@@ -1,0 +1,42 @@
+nr_kernels_kit: where the code that is not ours comes from (rule R27: source, commit, licence)
+
+openNR (PTX lowering)
+  Source:   https://github.com/clshortfuse/openNR
+  Commit:   57ca170cb836f549f0e64544f282d535666b0f7d
+  Licence:  MIT, Copyright (c) 2026 Carlos Lopez Jr. (third_party/openNR/LICENSE)
+  Used:     src/architectures.hpp, src/transforms.hpp, src/text.hpp, copied unchanged into third_party/openNR/
+            (their string-view regex helper originates from RenoDX, MIT, same licence file).
+  SHA-256 of the copies:
+    architectures.hpp  474dc4549e6d787a8132c9f9aa2aedcf35889e1be824605595b705de05dced9a
+    transforms.hpp     343f2db2afbbd1797e02c697f9249db0c6d6ff6b220e91a32f377984bd7126e8
+    text.hpp           9fba28caaa3c0f7a041227266f2b616dd84af968dde69bf78964a51c0550ed03
+    LICENSE            1887c110cc0aa3d503f24188db8630b10ca2c2f59ae9d769f577bc30efbaa495
+
+Our driver of it (kit_lower.h)
+  Follows reference/onr_lower.cpp (ours; the part of it that is used is `--fences --no-caps`):
+    original = PTX with CRLF line ends and without the container's trailing NUL
+    original = original with "fence.acquire.gpu;" replaced by "fence.acq_rel.gpu;"   (--fences)
+    approximate = GenerateApproximatePtx(original, no caps)                           (--no-caps)
+    sm_75 / sm_86 = LowerApproximatePtx(approximate, arch, no caps)
+    sm_89         = LowerOriginalPtxForAda(original)
+  reference/onr_lower.cpp SHA-256: caed569042f46a045cdbdad377cd886215786a2d4066a125cd5a51a6e50f3030 (LF line ends; comments and the dump file name reworded 2026-12-14, the lowering is unchanged)
+  (that file carries the --fences and --no-caps options; it is kept here as the reference the kit was checked against, it is not built)
+  The kit's output (27 PTX files, set.txt, report.txt of the ShortFuse compat FP16 build) was compared with the files that
+  chain produces: byte-identical.
+
+zstd (decompression of the entries of the player's own DLL)
+  Source:   https://github.com/facebook/zstd, version 1.5.7, single-file decoder zstddeclib.c
+  Licence:  BSD (third_party/zstd/LICENSE; zstd is dual BSD / GPLv2, the BSD terms are used)
+  SHA-256 of the copies:
+    zstddeclib.c   06401e2078c8111752bc9ec351b995026c467a4b5df1f1602dbad0b5de72384b
+    zstd.h         2e5ad86ad07ef621ca29055bce0efa0d5464887665b3655cad2c1fd19812e8e0
+    zstd_errors.h  508e5bf63b3af84741c8ed811fae2fa522bf51f105e1271a64a0fb95217bc807
+    LICENSE        d3baadc2e1dd7a7e0b483633e6b39743c16a16f28d696baff507fcd451f3d4ad
+
+NVIDIA's compiler (never stored here)
+  The kit downloads the wheel nvidia_cuda_nvcc-13.4.92-py3-none-win_amd64.whl from PyPI on the player's PC
+  (SHA-256 4e0f5af276baf0abb9f8305e3d4cf2c70eb0202f80b33be5e8fcefedf7226234) and takes nvidia/cu13/bin/ptxas.exe
+  (SHA-256 ba758767da154a6be6fe798cd906dbc4b69e79aa9138237a9e79fec782461ef7) out of it. Both hashes are checked before use.
+
+What is in this folder besides code: offsets, sizes, CRC32s, kernel names and launch sizes (kit_tables.h, kit_core.h).
+No PTX, no machine code, no kernel container and no compiler. tests/nr_kernels_kit_smoke.cpp scans for that.

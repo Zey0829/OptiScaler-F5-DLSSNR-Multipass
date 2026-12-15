@@ -777,14 +777,11 @@ namespace nrkset
 constexpr int kModules = 7;
 struct Site
 {
-    DWORD lea;               // RVA of `lea r8,[rip+disp32]`
-    DWORD target;            // RVA of the base's own container
-    unsigned long long size; // its size as the registration is given it
+    DWORD lea; // RVA of `lea r8,[rip+disp32]`; the same in every model DLL build the sets know (the container each one
+               // points at, and its size, are in the host table of kernel_regs.h)
 };
-constexpr Site kSites[kModules] = { { 0x605f3, 0x0fe2f000, 0x272c20 }, { 0x6060b, 0x100a1c20, 0x184418 },
-                                    { 0x60626, 0x10226040, 0x14e518 }, { 0x60641, 0x10374560, 0x162f80 },
-                                    { 0x6065c, 0x104d74e0, 0x125440 }, { 0x60677, 0x105fc920, 0x15a018 },
-                                    { 0x60692, 0x10756940, 0x0218d8 } };
+constexpr Site kSites[kModules] = { { 0x605f3 }, { 0x6060b }, { 0x60626 }, { 0x60641 },
+                                    { 0x6065c }, { 0x60677 }, { 0x60692 } };
 constexpr DWORD kRenameCall = 0x60370; // call of the fp8 renaming pass, Model A config
 constexpr DWORD kSmallCall = 0x603aa;  // the same for Model B
 constexpr DWORD kFp8Pass = 0x572f0;
@@ -798,6 +795,15 @@ bool isKnownBase(const unsigned char* module)
     const auto* nt = (const IMAGE_NT_HEADERS*) (module + ((const IMAGE_DOS_HEADER*) module)->e_lfanew);
     return nt->OptionalHeader.SizeOfImage == kBaseSizeOfImage && nt->FileHeader.TimeDateStamp == kBaseTimeStamp &&
            nt->OptionalHeader.CheckSum == kBaseCheckSum;
+}
+
+// The model DLL's row in the host table (kernel_regs.h: the ShortFuse compat build, or the signed NVIDIA 310.9.16 for
+// Base only), null when it is neither
+const ksetregs::HostImage* hostOf(const unsigned char* module)
+{
+    const auto* nt = (const IMAGE_NT_HEADERS*) (module + ((const IMAGE_DOS_HEADER*) module)->e_lfanew);
+    return ksetregs::FindHostImage(nt->OptionalHeader.SizeOfImage, nt->FileHeader.TimeDateStamp,
+                                   nt->OptionalHeader.CheckSum);
 }
 
 // What one create changed and what it must be put back to
@@ -1292,8 +1298,11 @@ const Set* loadHost(const unsigned char* module, const std::wstring& key, const 
         why = "set.txt is not a usable manifest (no check of the model DLL's kernels)";
         return nullptr;
     }
+    // A pack is for the one model DLL build it was made from: the containers of the compat build and of the signed
+    // NVIDIA build differ, so a pack never runs on the other
+    const ksetregs::HostImage* host = hostOf(module);
     std::string name;
-    bool format = false, base = true;
+    bool format = false;
     for (const std::string& line : split(text, '\n'))
     {
         const size_t eq = line.find('=');
@@ -1307,14 +1316,17 @@ const Set* loadHost(const unsigned char* module, const std::wstring& key, const 
             format = val == "1";
         else if (k == "name")
             name = val;
-        else if (k == "base_size_of_image")
-            base = base && strtoull(val.c_str(), nullptr, 10) == kBaseSizeOfImage;
-        else if (k == "base_time_date_stamp")
-            base = base && strtoull(val.c_str(), nullptr, 10) == kBaseTimeStamp;
-        else if (k == "base_checksum")
-            base = base && strtoull(val.c_str(), nullptr, 10) == kBaseCheckSum;
     }
-    if (!base)
+    // The same rule as the Kernels page (kernel_regs.h): the pack names the model DLL build it was made from
+    const ksetregs::PackFit fit =
+        host ? ksetregs::PackFitsModel(ksetregs::ParseBaseId(text), ksetregs::HostBaseId(*host))
+             : ksetregs::PackFit::OtherDll;
+    if (fit == ksetregs::PackFit::NoIdentity)
+    {
+        why = "this Base pack does not say which model DLL it was made from; make it again with the Kernels kit";
+        return nullptr;
+    }
+    if (fit != ksetregs::PackFit::Fits)
     {
         why = "this set was made for another model DLL build";
         return nullptr;
@@ -1329,8 +1341,8 @@ const Set* loadHost(const unsigned char* module, const std::wstring& key, const 
     set.hostKernels = true;
     for (int k = 0; k < kModules; k++)
     {
-        unsigned char* at = const_cast<unsigned char*>(module) + kSites[k].target;
-        const size_t size = (size_t) kSites[k].size;
+        unsigned char* at = const_cast<unsigned char*>(module) + host->sites[k].target;
+        const size_t size = (size_t) host->sites[k].size;
         unsigned magic = 0;
         unsigned long long len = 0;
         // These are the model DLL's bytes, not the pack's: a mismatch is another model DLL build, never a damaged pack
@@ -1455,7 +1467,14 @@ const Set* load(const unsigned char* module, const std::wstring& dir, std::strin
             w.crc = (unsigned) strtoul(parts[2].c_str(), nullptr, 16);
         }
     }
-    if (!base)
+    // module files were made from the compat build's containers; they do not fit the signed NVIDIA build
+    if (const ksetregs::HostImage* host = hostOf(module); host && !host->shippedSets && base)
+    {
+        why = "this set was made for another model DLL build: it needs the ShortFuse compat FP16 model DLL (the signed "
+              "NVIDIA DLL runs the Base kernels only)";
+        return nullptr;
+    }
+    if (!base || !hostOf(module))
     {
         why = "this set was made for another model DLL build";
         return nullptr;
@@ -1600,11 +1619,15 @@ const Set* resolveEdits(const unsigned char* module, const std::wstring& dir, co
 {
     std::string text;
     if (!readSmall(dir + L"\\set.txt", ksetregs::kMaxRecipeBytes, text))
+    {
+        nrkregs::ClearFailures();
         return parent;
+    }
     const ksetregs::Recipe recipe = ksetregs::ParseRecipe(text);
     if (!recipe.ok || recipe.basedOn.empty() || !recipe.HasEdits())
     {
         nrkregs::DropQueuedExcept({});
+        nrkregs::ClearFailures(); // no edits: no note from the set that was left
         return parent;
     }
     const std::wstring root = setRoot(dir);
@@ -1631,6 +1654,13 @@ const Set* resolveEdits(const unsigned char* module, const std::wstring& dir, co
         return parent;
     }
     const std::string compiler = nrkregs::CompilerId(root);
+    if (compiler == "none")
+    {
+        // No compiler in the pack: nothing can be built, so say that instead of a failed compile per part
+        note = ksetregs::CompilerMissingNote();
+        retryHelps = true; // running the kit again and choosing the set again can fix it
+        return parent;
+    }
     std::vector<int> noPtx;
     const auto jobs = ksetregs::PlanJobs(
         infos, recipe.regs, recipe.src, sm, compiler,
@@ -1843,10 +1873,19 @@ void retryRestore()
 
 bool readable(const void* p, size_t n)
 {
-    MEMORY_BASIC_INFORMATION mbi {};
-    if (!VirtualQuery(p, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
-        return false;
-    return (const unsigned char*) p + n <= (const unsigned char*) mbi.BaseAddress + mbi.RegionSize;
+    // The walk over the regions a range covers is in kernel_regs.h (RangeReadable, host tested)
+    return ksetregs::RangeReadable(p, n,
+                                   [](const unsigned char* at, ksetregs::MemRegion& r)
+                                   {
+                                       MEMORY_BASIC_INFORMATION mbi {};
+                                       if (!VirtualQuery(at, &mbi, sizeof(mbi)))
+                                           return false;
+                                       r.base = (const unsigned char*) mbi.BaseAddress;
+                                       r.size = mbi.RegionSize;
+                                       r.readable =
+                                           mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD));
+                                       return true;
+                                   });
 }
 
 std::vector<unsigned char> le(unsigned long long v, int n)
@@ -1861,11 +1900,17 @@ std::vector<unsigned char> le(unsigned long long v, int n)
 bool plan(unsigned char* module, const Set& set, std::vector<Patch>& out, std::string& why)
 {
     auto rel32 = [](long long from, long long to) { return le((unsigned long long) (unsigned) (int) (to - from), 4); };
+    const ksetregs::HostImage* host = hostOf(module);
+    if (!host)
+    {
+        why = "the loaded model DLL is not one the sets were made for";
+        return false;
+    }
     // What is written is the rule's list (kernel_regs.h): a set that runs the DLL's own kernels keeps the fp8 renaming
     // pass (its weights are the fp8 ones) and patches only the modules it replaced
     bool replaced[kModules];
     for (int k = 0; k < kModules; k++)
-        replaced[k] = !(set.hostKernels && set.addr[k] == module + kSites[k].target);
+        replaced[k] = !(set.hostKernels && set.addr[k] == module + host->sites[k].target);
     const ksetregs::PatchSites sites = ksetregs::PlanPatchSites(set.hostKernels, replaced);
     const DWORD renameCalls[] = { kRenameCall, kSmallCall };
     for (int i = 0; i < sites.renameCalls; i++)
@@ -1895,7 +1940,7 @@ bool plan(unsigned char* module, const Set& set, std::vector<Patch>& out, std::s
             }
             p.at = module + kSites[k].lea;
             p.was = { 0x4C, 0x8D, 0x05 };
-            for (unsigned char c : rel32(kSites[k].lea + 7, kSites[k].target))
+            for (unsigned char c : rel32(kSites[k].lea + 7, host->sites[k].target))
                 p.was.push_back(c);
             p.now = { 0x4C, 0x8D, 0x05 };
             for (unsigned char c : rel32(next, to))
@@ -1904,7 +1949,7 @@ bool plan(unsigned char* module, const Set& set, std::vector<Patch>& out, std::s
         else
         {
             p.at = module + kSizeTable + 8 * k;
-            p.was = le(kSites[k].size, 8);
+            p.was = le(host->sites[k].size, 8);
             p.now = le(set.size[k], 8);
         }
         out.push_back(p);
@@ -2082,7 +2127,7 @@ class Window
             why = "the weights hook could not be put on the model DLL (SizeofResource)";
             return false;
         }
-        if (!isKnownBase(module))
+        if (!hostOf(module))
         {
             why = "the loaded model DLL is not the known base";
             return false;
@@ -3234,6 +3279,7 @@ __declspec(dllexport) int dlssnr_kernels_select(const wchar_t* setDir)
         nrkset::g_regsNote.clear();
         nrkset::g_regsInUse = false;
         nrkset::g_regsWaiting = false;
+        nrkregs::ClearFailures();
         nrkregs::DropQueuedExcept({}); // compiles queued for the set that was left are not needed
         nrweights::g_kernelServed[0] = nrweights::g_kernelServed[1] = 0;
         nrweights::log(dir.empty() ? "kernel set: none (Base)" : "kernel set chosen: " + nrweights::narrow(dir));

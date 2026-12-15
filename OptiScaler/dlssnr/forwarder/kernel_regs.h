@@ -739,6 +739,14 @@ inline const char* HostLockReason(int sm, int module, bool hasSource)
     return "No source for these kernels on this GPU.";
 }
 
+// The words for a recipe when the pack has no compiler (a pack made with --no-ptxas, or the file was removed): said
+// before any compile is tried, so the page does not blame the register value
+inline std::string CompilerMissingNote()
+{
+    return "Kept the old value: the compiler is missing. Run the Kernels kit again while online (or with "
+           "--ptxas-wheel).";
+}
+
 // The words for a recipe that asks for a part this set has no source for (the other parts of the recipe still apply)
 inline std::string NoSourceNote(const std::vector<int>& parts)
 {
@@ -797,14 +805,126 @@ inline BaseId ParseBaseId(std::string_view text)
     return id;
 }
 
-// A pack made for another model DLL (both known and different); an unknown side is not a mismatch here, the forwarder
-// refuses at the create
-inline bool BaseMatches(const BaseId& pack, const BaseId& model)
+// Whether a Base pack can be used with a model DLL: ONE rule for the Kernels page and the forwarder. A pack has to say
+// which model DLL it was made from (the kit and the shipped pack write the base_* lines), otherwise nothing is known
+// about its containers. A model DLL that is not read yet is not a mismatch for the page; the forwarder always has it.
+enum class PackFit
 {
-    if (!pack.known || !model.known)
-        return true;
-    return pack.size == model.size && pack.stamp == model.stamp && pack.checksum == model.checksum;
+    Fits,
+    NoIdentity, // the pack has no base_* lines
+    OtherDll    // the pack names another model DLL build
+};
+
+inline PackFit PackFitsModel(const BaseId& pack, const BaseId& model)
+{
+    if (!pack.known)
+        return PackFit::NoIdentity;
+    if (!model.known)
+        return PackFit::Fits;
+    return pack.size == model.size && pack.stamp == model.stamp && pack.checksum == model.checksum ? PackFit::Fits
+                                                                                                   : PackFit::OtherDll;
 }
+
+inline const char* PackFitNote(PackFit fit)
+{
+    switch (fit)
+    {
+    case PackFit::NoIdentity:
+        return "This pack does not say which model DLL it was made from. Make it again with the Kernels kit.";
+    case PackFit::OtherDll:
+        return "These numbers are for another model DLL.";
+    default:
+        return "";
+    }
+}
+
+// What a memory range needs to be readable: every region it covers is committed and not guarded. A section whose pages
+// were touched at load (copy on write) is split into several regions, so one region is not enough. `query(address,
+// region)` describes the region that holds `address` (false when there is none); the forwarder asks VirtualQuery.
+struct MemRegion
+{
+    const unsigned char* base = nullptr;
+    size_t size = 0;
+    bool readable = false;
+};
+
+template <class Query> inline bool RangeReadable(const void* p, size_t n, Query query)
+{
+    const unsigned char* at = (const unsigned char*) p;
+    size_t left = n;
+    while (left)
+    {
+        MemRegion r;
+        if (!query(at, r) || !r.readable || r.base > at)
+            return false;
+        const unsigned char* end = r.base + r.size;
+        if (end <= at)
+            return false;
+        const size_t have = (size_t) (end - at);
+        if (have >= left)
+            return true;
+        left -= have;
+        at = end;
+    }
+    return true;
+}
+
+// The model DLLs a host_kernels set can run on: what the forwarder reads from the loaded module's PE header, and where
+// that DLL keeps its 7 kernel containers (RVA, size as the registration is given it). The `lea` sites of the model's
+// own code are the same in all of them. The ShortFuse compat FP16 build is also the base of the shipped sets (V7, V8,
+// ...); the signed NVIDIA build is accepted for Base only, its container table is its own (checked 2026-12-12: only the
+// architecture gate and the 7 container displacements differ in code, modules 0-6 hold the same sm_120 code).
+struct HostSite
+{
+    unsigned target;
+    unsigned long long size;
+};
+
+struct HostImage
+{
+    const char* label;
+    unsigned long long sizeOfImage, stamp, checksum;
+    bool shippedSets; // the shipped sets (module files of their own) were made for this build
+    HostSite sites[7];
+};
+
+inline constexpr HostImage kHostImages[] = {
+    { "ShortFuse compat FP16",
+      276271104ull,
+      1790318716ull,
+      0ull,
+      true,
+      { { 0x0fe2f000, 0x272c20 },
+        { 0x100a1c20, 0x184418 },
+        { 0x10226040, 0x14e518 },
+        { 0x10374560, 0x162f80 },
+        { 0x104d74e0, 0x125440 },
+        { 0x105fc920, 0x15a018 },
+        { 0x10756940, 0x0218d8 } } },
+    { "signed NVIDIA 310.9.16",
+      266530816ull,
+      1790318716ull,
+      266450371ull,
+      false,
+      { { 0x1106d0, 0xcd7f8 },
+        { 0x1dded0, 0x87fe8 },
+        { 0x265ec0, 0x7ba60 },
+        { 0x2e1920, 0x8f450 },
+        { 0x370d70, 0x69c20 },
+        { 0x3da990, 0x848f0 },
+        { 0x45f280, 0x112c0 } } },
+};
+
+inline const HostImage* FindHostImage(unsigned long long size, unsigned long long stamp, unsigned long long checksum)
+{
+    for (const HostImage& h : kHostImages)
+        if (h.sizeOfImage == size && h.stamp == stamp && h.checksum == checksum)
+            return &h;
+    return nullptr;
+}
+
+// The image of a host row, as a pack's base_* lines name it (for PackFitsModel)
+inline BaseId HostBaseId(const HostImage& host) { return { true, host.sizeOfImage, host.stamp, host.checksum }; }
 
 // container.<module>=<CRC32 hex> lines of a host_kernels set: the model DLL's own containers, checked before any of
 // them is spliced. True when all seven are there.

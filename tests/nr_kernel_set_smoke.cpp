@@ -175,6 +175,12 @@ int main()
           "kernel sets need a model DLL with plain FP16 kernels (used by some modified DLSS-NR DLLs), version 310.9.16");
     CHECK(PlainReason("this set was made for another model DLL build", 86).text.find("another build") !=
           std::string::npos);
+    CHECK(PlainReason("this set was made for another model DLL build: it needs the ShortFuse compat FP16 model DLL (the "
+                      "signed NVIDIA DLL runs the Base kernels only)",
+                      120)
+              .text.find("compat FP16 model DLL") != std::string::npos);
+    CHECK(PlainReason("this Base pack does not say which model DLL it was made from; make it again with the Kernels kit", 120)
+              .text.find("Kernels kit") != std::string::npos);
     const Reason damaged = PlainReason("module3.bin is damaged (CRC32 does not match its manifest)", 86);
     CHECK(damaged.text == "module3.bin is damaged. Copy the nr_kernels folder again" && damaged.retry);
     CHECK(PlainReason("module3.bin is missing", 86).retry);

@@ -712,11 +712,81 @@ int main()
         CHECK(id.known && id.size == 100 && id.stamp == 7 && id.checksum == 0);
         CHECK(!ParseBaseId("format=1\nname=Base\n").known);
         BaseId model;
-        CHECK(BaseMatches(id, model)); // the model is not known: the forwarder decides at the create
+        CHECK(PackFitsModel(id, model) == PackFit::Fits); // the model is not read yet: the forwarder decides at the create
         model = { true, 100, 7, 0 };
-        CHECK(BaseMatches(id, model));
+        CHECK(PackFitsModel(id, model) == PackFit::Fits);
         model.stamp = 8;
-        CHECK(!BaseMatches(id, model));
+        CHECK(PackFitsModel(id, model) == PackFit::OtherDll);
+        // a pack without the base_* lines fits nothing, whether or not the model is known (one rule for page + forwarder)
+        const BaseId none = ParseBaseId("format=1\nname=Base\nbase_size_of_image=100\n"); // incomplete = unknown
+        CHECK(!none.known);
+        CHECK(PackFitsModel(none, BaseId {}) == PackFit::NoIdentity);
+        CHECK(PackFitsModel(none, { true, 100, 7, 0 }) == PackFit::NoIdentity);
+        CHECK(std::string(PackFitNote(PackFit::NoIdentity)).find("Kernels kit") != std::string::npos);
+        CHECK(std::string(PackFitNote(PackFit::Fits)).empty());
+    }
+    // Kernels kit: the host table. The compat build and the signed NVIDIA 310.9.16 are both hosts of a Base pack, with their
+    // own container tables; a pack names exactly one of them, and only the compat build hosts the shipped sets.
+    {
+        const HostImage* compat = FindHostImage(276271104, 1790318716, 0);
+        const HostImage* stock = FindHostImage(266530816, 1790318716, 266450371);
+        CHECK(compat && stock && compat != stock);
+        CHECK(compat->shippedSets && !stock->shippedSets);
+        CHECK(compat->sites[0].target == 0x0fe2f000 && compat->sites[0].size == 0x272c20);
+        CHECK(compat->sites[6].target == 0x10756940 && compat->sites[6].size == 0x218d8);
+        CHECK(stock->sites[0].target == 0x1106d0 && stock->sites[0].size == 0xcd7f8);
+        CHECK(stock->sites[6].target == 0x45f280 && stock->sites[6].size == 0x112c0);
+        for (int k = 0; k < 7; k++)
+            CHECK(compat->sites[k].target != stock->sites[k].target && compat->sites[k].size != stock->sites[k].size);
+        CHECK(!FindHostImage(276271104, 1790318716, 266450371)); // the checksum is part of the identity
+        CHECK(!FindHostImage(266530816, 1790318717, 266450371));
+        CHECK(!FindHostImage(1, 2, 3));
+        // what the kit writes for each (kit_core.h SetText) names that image
+        const std::string stockPack = "format=1\nname=Base\nhost_kernels=1\nbase_size_of_image=266530816\n"
+                                      "base_time_date_stamp=1790318716\nbase_checksum=266450371\n";
+        const std::string compatPack = "format=1\nname=Base\nhost_kernels=1\nbase_size_of_image=276271104\n"
+                                       "base_time_date_stamp=1790318716\nbase_checksum=0\n";
+        auto fit = [](const HostImage& h, const std::string& pack) { return PackFitsModel(ParseBaseId(pack), HostBaseId(h)); };
+        CHECK(fit(*stock, stockPack) == PackFit::Fits && fit(*compat, stockPack) == PackFit::OtherDll);
+        CHECK(fit(*compat, compatPack) == PackFit::Fits && fit(*stock, compatPack) == PackFit::OtherDll);
+        CHECK(fit(*stock, "format=1\nname=Base\n") == PackFit::NoIdentity); // no identity lines: refused, and why
+    }
+    // RangeReadable: a range over several regions (a copy-on-write section) is readable when every region is; one
+    // unreadable region, a hole or a region that does not move on fails
+    {
+        std::vector<MemRegion> map = { { (const unsigned char*) 0x1000, 0x1000, true },
+                                       { (const unsigned char*) 0x2000, 0x1000, true },
+                                       { (const unsigned char*) 0x3000, 0x1000, false },
+                                       { (const unsigned char*) 0x5000, 0x1000, true } };
+        auto query = [&](const unsigned char* at, MemRegion& r)
+        {
+            for (const MemRegion& m : map)
+                if (at >= m.base && at < m.base + m.size)
+                {
+                    r = m;
+                    return true;
+                }
+            return false;
+        };
+        auto at = [](size_t a) { return (const void*) a; };
+        CHECK(RangeReadable(at(0x1000), 0x1000, query));         // one region, exactly
+        CHECK(RangeReadable(at(0x1800), 0x1000, query));         // across two regions
+        CHECK(RangeReadable(at(0x1000), 0x2000, query));         // all of two
+        CHECK(!RangeReadable(at(0x1000), 0x2001, query));        // one byte into the unreadable region
+        CHECK(!RangeReadable(at(0x3800), 1, query));             // starts in it
+        CHECK(!RangeReadable(at(0x4000), 1, query));             // a hole
+        CHECK(!RangeReadable(at(0x2800), 0x3000, query));        // reaches the hole through the unreadable one
+        CHECK(RangeReadable(at(0x9000), 0, query));              // nothing to read
+        CHECK(!RangeReadable(at(0x1000), 1, [](const unsigned char*, MemRegion& r)
+                             {
+                                 r = { (const unsigned char*) 0x1000, 0, true }; // a region that does not cover the address
+                                 return true;
+                             }));
+        CHECK(!RangeReadable(at(0x1000), 0x2000, [](const unsigned char* a, MemRegion& r)
+                             {
+                                 r = { a, 0x10, true }; // a region that ends where it starts moving: still progresses
+                                 return a < (const unsigned char*) 0x1100;
+                             })); // runs into a hole after a few steps
     }
     // G8: the DLL's containers are checked by CRC32 before any is spliced
     {
@@ -747,6 +817,13 @@ int main()
         bool all[7] = { true, true, true, true, true, true, true };
         const PatchSites plain = PlanPatchSites(false, all);
         CHECK(plain.renameCalls == 2 && plain.sites.size() == 14);
+    }
+
+    // A pack without a compiler says so in plain words, not "did not compile at N registers"
+    {
+        const std::string note = CompilerMissingNote();
+        CHECK(note.find("compiler is missing") != std::string::npos && note.find("did not compile") == std::string::npos);
+        CHECK(note.rfind("Kept the old value: ", 0) == 0);
     }
 
     if (failures)
