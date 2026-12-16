@@ -10,3 +10,4 @@ OptiScaler/dlssnr/ModelTapData.h
 OptiScaler/dlssnr/engine_nvfp4/wilsjo/**
 tools/nr_kernels_kit/third_party/**
 tools/nr_kernels_kit/reference/**
+OptiScaler/menu/i18n_strings.inc

@@ -29,7 +29,7 @@ const ImVec4& CardColor();
 const ImVec4& CardHeaderColor();
 const ImVec4& CardHeaderHoverColor();
 const ImVec4& CardHeaderActiveColor();
-ImFont* MonoFont(); // Hack; null with a custom TTF or HQ font off
+ImFont* MonoFont(); // the fixed-width face live numbers are drawn with; null with a custom TTF or HQ font off
 
 // A colour a page sets by itself, asked for by its meaning. `today` is the colour the page used before there were
 // themes; it comes back unchanged while the full menu is not in a theme, and the theme's own colour (mapped for HDR,

@@ -395,6 +395,17 @@ bool LoadFont(const char* compressed, std::vector<Rml::byte>& data, const char* 
                              Rml::Style::FontWeight::Normal, fallback);
 }
 
+// A raw TTF the caller keeps alive for the whole run: RmlUi reads the face from these bytes. Loaded as a fallback
+// face only, so it never replaces `ui` or `mono`; it answers for the glyphs they do not have (the Chinese labels)
+bool LoadFallbackFont(const CompactView::Fonts& fonts)
+{
+    if (fonts.fallback == nullptr || fonts.fallbackSize == 0)
+        return true;
+
+    return Rml::LoadFontFace({ fonts.fallback, fonts.fallbackSize }, "zh-fallback", Rml::Style::FontStyle::Normal,
+                             Rml::Style::FontWeight::Normal, true);
+}
+
 bool BindModel()
 {
     Rml::DataModelConstructor c = view->context->CreateDataModel("panel");
@@ -1541,7 +1552,8 @@ bool CompactView::Start(const Fonts& fonts, std::function<void(const std::string
         ThemeFonts::Install();
         view = made;
 
-        if (LoadFont(fonts.ui, made->fonts[0], "ui", true) && LoadFont(fonts.mono, made->fonts[1], "mono", false))
+        if (LoadFont(fonts.ui, made->fonts[0], "ui", true) && LoadFont(fonts.mono, made->fonts[1], "mono", false) &&
+            LoadFallbackFont(fonts))
         {
             made->context = Rml::CreateContext("compact", { 4096, 4096 });
             made->fullContext = Rml::CreateContext("full", { 4096, 4096 });

@@ -12,6 +12,9 @@
 
 #define VS_VERSION_INFO 1
 
+// Chinese UI font, embedded as RCDATA by OptiScaler.rc (SIL OFL 1.1)
+#define IDR_ZH_FONT 200
+
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED

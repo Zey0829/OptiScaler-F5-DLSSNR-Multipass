@@ -157,6 +157,10 @@ The sharpening network and its trained weights (Model A and B, the residual scal
 
 The sharpening network, its trained weights (Natural-D10 and Crisp-D10-p50) and the shaders are cdozdil's work from [upstream OptiScaler](https://github.com/optiscaler/OptiScaler) (GPL-3.0), commits `ff9f07ab6`, `ab1f3d492`, `6c4f57a96` and `6de775c5a`; the `opti_sharpen_*.hlsl` files are copied unchanged from `6de775c5a`. Wiring it into this fork's sharpening (D3D11, D3D12 and Vulkan pipelines made on first use, the fallback from half precision to fp32 to RCAS, menu and ini) is kedaitinh12's, from [PR #437](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/pull/437).
 
+## Chinese UI font
+
+The embedded fallback font `OptiScaler/menu/font/Zh-Regular.ttf` (RCDATA id 200) is a subset of **Noto Sans SC** 2.04 (SIL Open Font License 1.1; (c) 2014-2021 Adobe, with Reserved Font Name 'Source'), instanced at weight 400 and cut down to GB2312 plus the CJK punctuation and the characters the translation table uses. See the [licence](../Licenses/NotoSansSC_OFL.txt). It can be rebuilt with `tools/make_font_subset.py --source <NotoSansSC-VF.ttf>`. The full Microsoft YaHei face the overlay prefers is read from the player's Windows and is not included.
+
 ## OptiScaler contributors
 
 These credits are retained from the original OptiScaler README:

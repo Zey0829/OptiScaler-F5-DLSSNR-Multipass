@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "menu_common.h"
 #include "i18n_tr.h"
+#include <imgui/imgui_i18n.h>
 #include "PresentRateMeter.h"
 #include "overlay_telemetry.h"
 #include "MenuPages.h"
@@ -28,6 +29,10 @@
 
 #include "input/input_system.h"
 
+// Hack stays here for the live numbers (ScopedMonoFont / PushMonoFontSize), which must keep a
+// fixed advance. Inter is no longer used for the overlay text (that comes from the system YaHei, or
+// the bundled Noto subset); it stays because the Compact view (RmlUi) bakes its UI face from this
+// compressed data (CompactView::Start / LoadColours below). Both .ttf sources stay in menu/font/.
 #include "font/Hack_Compressed.h"
 #include "font/Inter_Compressed.h"
 #include "rml/CompactRules.h"
@@ -133,6 +138,87 @@ static ImFont* gInterFont = nullptr;
 static ImFont* gClassicFont = nullptr;
 
 static const ModernPalette& CardPalette() { return gSideTheme != nullptr ? gSidePalette : gModernPalette; }
+
+// Chinese UI font (Noto Sans SC subset, SIL OFL 1.1). It is embedded as an RCDATA resource in the
+// DLL (OptiScaler.rc), not as a compressed base85 literal: the 2 MB font made cl.exe run out of
+// heap space as a string literal. Read once, kept for the lifetime of the process.
+static const unsigned char* BundledChineseFont(size_t* outSize)
+{
+    static std::vector<unsigned char> data;
+    static bool loaded = false;
+
+    if (!loaded)
+    {
+        loaded = true;
+
+        HMODULE module = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&BundledChineseFont), &module);
+
+        HRSRC resource = FindResourceW(module, MAKEINTRESOURCEW(IDR_ZH_FONT), MAKEINTRESOURCEW(10) /* RT_RCDATA */);
+        if (resource != nullptr)
+        {
+            const DWORD length = SizeofResource(module, resource);
+            HGLOBAL handle = LoadResource(module, resource);
+            const void* bytes = handle != nullptr ? LockResource(handle) : nullptr;
+
+            if (bytes != nullptr && length > 0)
+            {
+                const auto* begin = static_cast<const unsigned char*>(bytes);
+                data.assign(begin, begin + length);
+            }
+        }
+
+        LOG_DEBUG("Chinese menu font: {} bytes", data.size());
+    }
+
+    if (outSize != nullptr)
+        *outSize = data.size();
+    return data.empty() ? nullptr : data.data();
+}
+
+// The Chinese overlay font: Microsoft YaHei, one family carrying both Latin and Han, read from the
+// system at run time and never packaged, because the Microsoft licence does not allow redistribution.
+// Its GB18030 coverage also removes the whole missing-glyph class the hand-made subset kept hitting.
+// msyh.ttc is a collection: index 0 is "Microsoft YaHei", index 1 is "Microsoft YaHei UI".
+static std::string SystemFontPath()
+{
+    char windowsDir[MAX_PATH] = {};
+    if (GetWindowsDirectoryA(windowsDir, MAX_PATH) == 0)
+        return "C:\\Windows\\Fonts\\msyh.ttc";
+
+    return std::string(windowsDir) + "\\Fonts\\msyh.ttc";
+}
+
+static bool SystemFontAvailable() { return GetFileAttributesA(SystemFontPath().c_str()) != INVALID_FILE_ATTRIBUTES; }
+
+// Gets the same family into a font that was just added (the fixed-width face the live numbers use, or
+// a font the user pointed TTFFontPath at). Falls back to the bundled Noto subset when the system font
+// is not installed, so the menu still has Chinese on a Windows without YaHei.
+static void MergeChineseFont(ImFontAtlas* atlas, float size)
+{
+    if (atlas == nullptr || atlas->Fonts.empty())
+        return;
+
+    ImFontConfig cfg;
+    cfg.MergeMode = true;
+    cfg.PixelSnapH = true;
+
+    if (SystemFontAvailable())
+    {
+        cfg.FontNo = 0;
+        if (atlas->AddFontFromFileTTF(SystemFontPath().c_str(), size, &cfg, nullptr) != nullptr)
+            return;
+    }
+
+    size_t length = 0;
+    const unsigned char* bytes = BundledChineseFont(&length);
+    if (bytes == nullptr || length == 0)
+        return;
+
+    cfg.FontDataOwnedByAtlas = false;
+    atlas->AddFontFromMemoryTTF(const_cast<unsigned char*>(bytes), static_cast<int>(length), size, &cfg, nullptr);
+}
 
 bool MenuStyle::IsModern() { return gModernActive; }
 ImFont* MenuStyle::MonoFont() { return gHackFont; }
@@ -11031,6 +11117,17 @@ static CompactView::Look ThemeLook(Config* config)
     return look;
 }
 
+// The Compact view's (RmlUi) fonts. Its own two faces are Latin only, so the bundled Chinese face is passed as the
+// fallback: themed card headers and page list rows are drawn by RmlUi with the translated labels
+static CompactView::Fonts CompactViewFonts()
+{
+    CompactView::Fonts fonts { inter_compressed_compressed_data_base85, hack_compressed_compressed_data_base85 };
+    // Only the Chinese UI needs the fallback face; English players load nothing extra.
+    if (ImGuiI18n_Enabled())
+        fonts.fallback = BundledChineseFont(&fonts.fallbackSize);
+    return fonts;
+}
+
 // "Use theme in full menu": takes the theme's colours while the switch is on and the theme has some, drops them
 // otherwise. Anything that changes them (the switch, the theme, a saved theme file, the accent) builds the style again.
 // With the switch off RmlUi is never started from here.
@@ -11043,8 +11140,7 @@ static void UpdateFullMenuTheme(Config* config, float menuScale)
         ThemeColours colours;
 
         if (CompactView::LoadColours(
-                { inter_compressed_compressed_data_base85, hack_compressed_compressed_data_base85 },
-                [](const std::string& line) { LOG_WARN("{}", line); }, ThemeLook(config), colours))
+                CompactViewFonts(), [](const std::string& line) { LOG_WARN("{}", line); }, ThemeLook(config), colours))
         {
             wanted = colours;
             gThemeFullMenuFailure.clear();
@@ -11102,8 +11198,7 @@ bool MenuCommon::RenderCompactView(RenderMenuContext& ctx)
         return false;
     };
 
-    if (!CompactView::Start({ inter_compressed_compressed_data_base85, hack_compressed_compressed_data_base85 },
-                            [](const std::string& line) { LOG_WARN("{}", line); }))
+    if (!CompactView::Start(CompactViewFonts(), [](const std::string& line) { LOG_WARN("{}", line); }))
         return failed();
 
     // Links inside a page ("Set on the Input page") open in the side panel
@@ -11706,6 +11801,9 @@ void MenuCommon::Init(HWND InHwnd, bool isUWP)
     if (io.Fonts->Fonts.empty())
     {
         gHackFont = gInterFont = gClassicFont = nullptr;
+        // The Chinese font family is only chosen when the UI is Chinese; English players keep the
+        // original Inter / Hack / default fonts and their metrics.
+        const bool chineseUi = ImGuiI18n_Enabled();
 
         if (Config::Instance()->UseHQFont.value_or_default())
         {
@@ -11720,9 +11818,74 @@ void MenuCommon::Init(HWND InHwnd, bool isUWP)
 
             if (Config::Instance()->TTFFontPath.has_value())
             {
-                gClassicFont =
-                    atlas->AddFontFromFileTTF(wstring_to_string(Config::Instance()->TTFFontPath.value()).c_str(),
-                                              fontSize, &fontConfig, io.Fonts->GetGlyphRangesDefault());
+                if (chineseUi)
+                {
+                    // A user-supplied font is the user's choice of family. Pass no glyph ranges:
+                    // glyphs load on demand in this ImGui, and ranges are only preloaded for legacy
+                    // backends (ImFontAtlasBuildPreloadAllGlyphRanges), so nullptr keeps the whole
+                    // face available to the merge below.
+                    gClassicFont =
+                        atlas->AddFontFromFileTTF(wstring_to_string(Config::Instance()->TTFFontPath.value()).c_str(),
+                                                  fontSize, &fontConfig, nullptr);
+                    MergeChineseFont(atlas, fontSize);
+                }
+                else
+                {
+                    gClassicFont =
+                        atlas->AddFontFromFileTTF(wstring_to_string(Config::Instance()->TTFFontPath.value()).c_str(),
+                                                  fontSize, &fontConfig, io.Fonts->GetGlyphRangesDefault());
+                }
+            }
+            else if (chineseUi)
+            {
+                const std::string systemFont = SystemFontPath();
+
+                // One family for the whole menu: Microsoft YaHei from the system, read here and not
+                // shipped. The glyph range argument is nullptr: in this ImGui 1.92 WIP atlas glyphs
+                // load on demand regardless of ranges (ranges are only used by the legacy
+                // ImFontAtlasBuildPreloadAllGlyphRanges), so no Chinese character is excluded.
+                if (SystemFontAvailable())
+                {
+                    ImFontConfig systemConfig;
+                    systemConfig.FontNo = 0; // msyh.ttc: 0 = Microsoft YaHei, 1 = Microsoft YaHei UI
+                    systemConfig.PixelSnapH = true;
+
+                    gClassicFont = atlas->AddFontFromFileTTF(systemFont.c_str(), fontSize, &systemConfig, nullptr);
+                    if (gClassicFont != nullptr)
+                        LOG_INFO("Overlay font: {} FontNo=0 (Microsoft YaHei) at {:.1f}px", systemFont, fontSize);
+                }
+
+                if (gClassicFont == nullptr)
+                {
+                    // No YaHei (English Windows, a trimmed image): the bundled Noto subset keeps the
+                    // menu readable instead of empty. It carries Latin too, so this stays one family.
+                    LOG_INFO("Overlay font: {} not usable, falling back to the bundled Noto subset", systemFont);
+                    size_t length = 0;
+                    const unsigned char* bytes = BundledChineseFont(&length);
+                    if (bytes != nullptr && length > 0)
+                    {
+                        fontConfig.FontDataOwnedByAtlas = false;
+                        gClassicFont =
+                            atlas->AddFontFromMemoryTTF(const_cast<unsigned char*>(bytes), static_cast<int>(length),
+                                                        fontSize, &fontConfig, nullptr);
+                    }
+                    else
+                    {
+                        LOG_WARN("Chinese menu font: the bundled subset resource is missing from the DLL");
+                    }
+                }
+
+                // Only the palette separates the two themes now; both draw the same family.
+                gInterFont = gClassicFont;
+
+                // The one exception, on purpose: live numbers keep the fixed-width face, because a
+                // readout that changes width while it ticks reads worse than a second face does. The
+                // same family is merged into it so a mono block that carries a label still draws it.
+                ImFontConfig monoConfig;
+                monoConfig.PixelSnapH = true;
+                gHackFont = atlas->AddFontFromMemoryCompressedBase85TTF(hack_compressed_compressed_data_base85,
+                                                                        fontSize, &monoConfig);
+                MergeChineseFont(atlas, fontSize);
             }
             else
             {
@@ -11736,6 +11899,32 @@ void MenuCommon::Init(HWND InHwnd, bool isUWP)
             }
 
             io.FontDefault = gClassicFont;
+        }
+        else if (chineseUi)
+        {
+            // UseHQFont=false normally leaves ImGui on its built-in ASCII font, which has no Chinese
+            // glyphs at all. The Chinese menu needs them, so the bundled CJK font becomes the font.
+            ImFontAtlas* atlas = io.Fonts;
+            atlas->Clear();
+
+            ImFontConfig fontConfig;
+            if (Config::Instance()->FontSize.has_value())
+                fontSize = Config::Instance()->FontSize.value();
+
+            size_t length = 0;
+            const unsigned char* bytes = BundledChineseFont(&length);
+            if (bytes != nullptr && length > 0)
+            {
+                fontConfig.FontDataOwnedByAtlas = false;
+                gClassicFont = atlas->AddFontFromMemoryTTF(const_cast<unsigned char*>(bytes), static_cast<int>(length),
+                                                           fontSize, &fontConfig, nullptr);
+                gHackFont = gInterFont = gClassicFont;
+                io.FontDefault = gClassicFont;
+            }
+            else
+            {
+                LOG_WARN("Chinese menu font: the bundled subset resource is missing from the DLL");
+            }
         }
     }
 

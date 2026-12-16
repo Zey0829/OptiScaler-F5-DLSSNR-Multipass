@@ -126,6 +126,8 @@ struct Fonts
 {
     const char* ui = nullptr; // ImGui compressed base85 data
     const char* mono = nullptr;
+    const unsigned char* fallback = nullptr; // raw TTF for glyphs ui and mono lack (Chinese); kept by the caller
+    size_t fallbackSize = 0;
 };
 
 // False when RmlUi could not start; the reason was logged and later calls answer false at once

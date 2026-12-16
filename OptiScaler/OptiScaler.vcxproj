@@ -255,6 +255,7 @@ copy "$(SolutionDir)Licenses\RenoDX_ATTRIBUTION.txt" $(SolutionDir)x64\Release\a
 copy "$(SolutionDir)Licenses\ReShade_GenericDepth_LICENSE.txt" $(SolutionDir)x64\Release\a\Licenses\ /Y
 copy "$(SolutionDir)Licenses\DLSS5Feeder_LICENSE.txt" $(SolutionDir)x64\Release\a\Licenses\ /Y
 copy "$(SolutionDir)Licenses\Inter_OFL.txt" $(SolutionDir)x64\Release\a\Licenses\ /Y
+copy "$(SolutionDir)Licenses\NotoSansSC_OFL.txt" $(SolutionDir)x64\Release\a\Licenses\ /Y
 copy $(SolutionDir)external\RmlUi\LICENSE.txt $(SolutionDir)x64\Release\a\Licenses\RmlUi_LICENSE.txt /Y
 copy $(SolutionDir)external\lunasvg\LICENSE $(SolutionDir)x64\Release\a\Licenses\lunasvg_LICENSE.txt /Y
 copy $(SolutionDir)external\lunasvg\plutovg\LICENSE $(SolutionDir)x64\Release\a\Licenses\plutovg_LICENSE.txt /Y
@@ -1384,6 +1385,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
   <ItemGroup>
     <None Include="shaders\magnifier\precompile\Magnifier_Shader_Vk.spv" />
     <None Include="Source.def" />
+    <None Include="menu\font\Zh-Regular.ttf" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
