@@ -51,6 +51,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="main.cpp" />
+    <ClCompile Include="i18n_stub.cpp" />
     <ClCompile Include="$(Src)menu\rml\*.cpp" />
     <ClCompile Include="$(Src)include\imgui\imgui.cpp" />
     <ClCompile Include="$(Src)include\imgui\imgui_draw.cpp" />

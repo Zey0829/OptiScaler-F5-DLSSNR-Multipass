@@ -5,10 +5,13 @@
 #include "ThemeFonts.h"
 #include "ThemeRules.h"
 #include "../ThemeStyle.h"
+#include "../i18n_tr.h"
 
 #include <imgui/imgui_internal.h>
+#include <imgui/imgui_i18n.h>
 
 #include <RmlUi/Core.h>
+#include <RmlUi/Core/ElementText.h>
 
 #include <algorithm>
 #include <chrono>
@@ -502,6 +505,106 @@ bool BindModel()
     return true;
 }
 
+// One line of a composed text: translated on its own when it is still English. In the default
+// en/auto mode this is a straight copy, so the English path allocates nothing for the lookup.
+Rml::String TrLine(const std::string& line)
+{
+    if (line.empty() || !ImGuiI18n_Enabled() || HasCjkIdeograph(line))
+        return Rml::String(line);
+
+    return Rml::String(Tr(line.c_str()));
+}
+
+// Composed help text ("help line\nToggle key: X", a LUT name per line): a whole-text entry covers
+// only the sample it was written from, so each line is looked up on its own.
+Rml::String TrLines(const std::string& text)
+{
+    Rml::String out;
+    size_t start = 0;
+
+    while (true)
+    {
+        const size_t end = text.find('\n', start);
+        out += TrLine(text.substr(start, end == std::string::npos ? std::string::npos : end - start));
+
+        if (end == std::string::npos)
+            break;
+
+        out += '\n';
+        start = end + 1;
+    }
+
+    return out;
+}
+
+// Strings the Compact view builds in C++ (status lines, "+ 1 more", preset names): look them up before
+// they go into the model. Tr's pointer is only valid this frame, so copy into an Rml::String.
+Rml::String TrText(const std::string& text)
+{
+    if (text.empty() || !ImGuiI18n_Enabled() || HasCjkIdeograph(text))
+        return Rml::String(text);
+
+    // A single line logs a miss as usual; only the whole-text probe of a multi-line text is
+    // quiet, because its lines are looked up next and they decide whether anything is missing.
+    if (text.find('\n') == std::string::npos)
+        return Rml::String(Tr(text.c_str()));
+
+    const char* whole = TrQuiet(text.c_str());
+
+    if (whole == text.c_str())
+        return TrLines(text);
+
+    // A whole-text match can still leave a line in English (the table covered a sample name, not
+    // every name); those lines get their own lookup.
+    return TrLines(std::string(whole));
+}
+
+// A text field of the view: translated when the Chinese UI is on, and forwarded by reference when
+// it is off (the default en/auto), so the English path keeps the old zero-copy behaviour.
+void SetTranslated(const char* name, std::string& shown, const std::string& text)
+{
+    if (!ImGuiI18n_Enabled())
+    {
+        Set(name, shown, text);
+        return;
+    }
+
+    Set(name, shown, TrText(text));
+}
+
+// Translates the text written into a document. Text nodes holding a data binding ("{{...}}") are left
+// alone: DataViewText parses the expression on load and writes the model value over them on Update.
+void TranslateText(Rml::Element* element)
+{
+    if (element == nullptr)
+        return;
+
+    for (int i = 0; i < element->GetNumChildren(); i++)
+    {
+        Rml::Element* child = element->GetChild(i);
+
+        if (child == nullptr)
+            continue;
+
+        if (Rml::ElementText* text = rmlui_dynamic_cast<Rml::ElementText*>(child))
+        {
+            const Rml::String& raw = text->GetText();
+
+            if (raw.find("{{") == Rml::String::npos && raw.find("}}") == Rml::String::npos &&
+                raw.find_first_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") != Rml::String::npos)
+            {
+                const Rml::String translated = TrText(raw);
+
+                // SetText only replaces the string and dirties layout; SetInnerRML would re-parse the RML
+                if (translated != raw)
+                    text->SetText(translated);
+            }
+        }
+
+        TranslateText(child);
+    }
+}
+
 Rml::ElementDocument* Load(const char* resource, const std::string& head, Rml::Context* context = nullptr)
 {
     std::string text;
@@ -510,7 +613,13 @@ Rml::ElementDocument* Load(const char* resource, const std::string& head, Rml::C
         return nullptr;
 
     text.replace(text.find("<head>"), 6, head);
-    return (context != nullptr ? context : view->context)->LoadDocumentFromMemory(text, "builtin/panel.rml");
+    Rml::ElementDocument* document =
+        (context != nullptr ? context : view->context)->LoadDocumentFromMemory(text, "builtin/panel.rml");
+
+    if (document != nullptr)
+        TranslateText(document); // before Show/Update/CheckControls: sizes are checked on the Chinese text
+
+    return document;
 }
 
 std::string FolderName(const std::filesystem::path& folder)
@@ -929,41 +1038,52 @@ void TakeState(const CompactView::State& s)
     Set("real_fps", m.realFps, s.realFps);
     Set("shown_fps", m.shownFps, s.shownFps);
     Set("generating", m.generating, s.generating);
-    Set("notice", m.notice, s.notice);
+    SetTranslated("notice", m.notice, s.notice);
     Set("nr_on", m.nrOn, s.nrOn);
-    Set("nr_tip", m.nrTip, s.nrTip);
-    Set("nr_status", m.nrStatus, s.nrStatus);
-    Set("intensity_tip", m.intensityTip, s.intensityTip);
-    Set("resolution_label", m.resolutionLabel, s.resolutionLabel);
-    Set("resolution_tip", m.resolutionTip, s.resolutionTip);
-    Set("multiplier_label", m.multiplierLabel, s.multiplierLabel);
-    Set("fg_tip", m.fgTip, s.fgTip);
+    SetTranslated("nr_tip", m.nrTip, s.nrTip);
+    SetTranslated("nr_status", m.nrStatus, s.nrStatus);
+    SetTranslated("intensity_tip", m.intensityTip, s.intensityTip);
+    SetTranslated("resolution_label", m.resolutionLabel, s.resolutionLabel);
+    SetTranslated("resolution_tip", m.resolutionTip, s.resolutionTip);
+    SetTranslated("multiplier_label", m.multiplierLabel, s.multiplierLabel);
+    SetTranslated("fg_tip", m.fgTip, s.fgTip);
     Set("fps_limit_max", m.limitMax, std::max(200.0f, s.fpsLimit)); // an ini value above the slider stays as it is
-    Set("side_title", m.sideTitle, s.sideTitle);
+    SetTranslated("side_title", m.sideTitle, s.sideTitle);
     Set("nr_tone", m.nrTone, static_cast<int>(s.nrTone));
-    Set("preset_label", m.presetLabel, s.presetLabel);
-    Set("preset_tip", m.presetTip, s.presetTip);
-    Set("presets", m.presets, s.presets);
+    SetTranslated("preset_label", m.presetLabel, s.presetLabel);
+    SetTranslated("preset_tip", m.presetTip, s.presetTip);
+
+    if (!ImGuiI18n_Enabled())
+        Set("presets", m.presets, s.presets);
+    else
+    {
+        Rml::Vector<Rml::String> presets;
+        presets.reserve(s.presets.size());
+        for (const std::string& name : s.presets)
+            presets.push_back(TrText(name));
+        Set("presets", m.presets, presets);
+    }
+
     Set("resolution_auto", m.resolutionAuto, s.resolutionAuto);
     Set("fg_on", m.fgOn, s.fgOn);
     Set("fg_can_switch", m.fgCanSwitch, s.fgCanSwitch);
-    Set("fg_status", m.fgStatus, s.fgStatus);
+    SetTranslated("fg_status", m.fgStatus, s.fgStatus);
     Set("fg_tone", m.fgTone, static_cast<int>(s.fgTone));
     Set("multipliers", m.multipliers, s.multipliers);
     Set("multiplier", m.multiplier, s.multiplier);
-    Set("cap_line", m.capLine, s.capLine);
+    SetTranslated("cap_line", m.capLine, s.capLine);
     Set("more", m.more, static_cast<int>(s.more));
     Set("style", m.style, s.style);
-    Set("style_label", m.styleLabel, s.styleLabel);
-    Set("style_tip", m.styleTip, s.styleTip);
+    SetTranslated("style_label", m.styleLabel, s.styleLabel);
+    SetTranslated("style_tip", m.styleTip, s.styleTip);
     Set("run_at", m.runAt, s.runAt);
     Set("run_at_can", m.runAtCan, s.runAtCan);
-    Set("run_at_tip", m.runAtTip, s.runAtTip);
+    SetTranslated("run_at_tip", m.runAtTip, s.runAtTip);
     Set("luts_on", m.lutsOn, s.lutsOn);
-    Set("lut_strength_tip", m.lutStrengthTip, s.lutStrengthTip);
-    Set("lut_name", m.lutName, s.lutName);
-    Set("lut_rest", m.lutRest, s.lutRest);
-    Set("lut_tip", m.lutTip, s.lutTip);
+    SetTranslated("lut_strength_tip", m.lutStrengthTip, s.lutStrengthTip);
+    SetTranslated("lut_name", m.lutName, s.lutName);
+    SetTranslated("lut_rest", m.lutRest, s.lutRest);
+    SetTranslated("lut_tip", m.lutTip, s.lutTip);
     Set("lut_tone", m.lutTone, static_cast<int>(s.lutTone));
 
     // Values the player can drag: only a change from outside replaces what the panel holds
@@ -983,7 +1103,8 @@ void TakeState(const CompactView::State& s)
     shared("fps_limit", m.limit, last.limit, s.fpsLimit);
 
     const int limit = static_cast<int>(std::lround(m.limit));
-    Set("fps_limit_text", m.limitText, Rml::String(limit > 0 ? std::to_string(limit) : "Off"));
+    const std::string limitText = limit > 0 ? std::to_string(limit) : std::string("Off");
+    SetTranslated("fps_limit_text", m.limitText, limitText);
 }
 
 constexpr struct
@@ -1375,10 +1496,15 @@ void ShowTip()
         if (tip.empty())
             continue;
 
+        // A written tip="..." attribute is still English here; a data-attr-tip value came from the
+        // model, which TakeState already put through Tr, and TrText leaves Chinese alone (no second
+        // lookup). Tr's pointer is valid this frame, which is all the tooltip needs.
+        const Rml::String shown = TrText(tip);
+
         if (ImGui::BeginTooltip())
         {
             ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
-            ImGui::TextUnformatted(tip.c_str());
+            ImGui::TextUnformatted(shown.c_str());
             ImGui::PopTextWrapPos();
             ImGui::EndTooltip();
         }

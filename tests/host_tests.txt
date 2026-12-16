@@ -6,6 +6,7 @@
 
 baba_sharpen_gpu
 compact_rules_smoke
+i18n_lookup_smoke
 theme_rules_smoke
 theme_style_smoke /IOptiScaler\include
 theme_full_smoke

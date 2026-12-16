@@ -1116,6 +1116,7 @@ CODE
 #endif
 
 #include "imgui.h"
+#include "imgui_i18n.h"   // Chinese UI translation hooks (OptiScaler/menu/i18n.cpp)
 #ifndef IMGUI_DISABLE
 #include "imgui_internal.h"
 
@@ -3794,6 +3795,17 @@ void ImGui::RenderTextEllipsis(ImDrawList* draw_list, const ImVec2& pos_min, con
     ImGuiContext& g = *GImGui;
     if (text_end_full == NULL)
         text_end_full = FindRenderedTextEnd(text);
+    // Chinese UI: translate once here and clip, measure and draw the translated buffer, so the
+    // end pointer CalcTextSizeA returns stays inside the buffer RenderText is given.
+    {
+        int translated_len = 0;
+        const char* translated = ImGuiI18n_TranslateRange(text, text_end_full, &translated_len);
+        if (translated != text)
+        {
+            text = translated;
+            text_end_full = translated + translated_len;
+        }
+    }
     const ImVec2 text_size = text_size_if_known ? *text_size_if_known : CalcTextSize(text, text_end_full, false, 0.0f);
 
     //draw_list->AddLine(ImVec2(pos_max.x, pos_min.y - 4), ImVec2(pos_max.x, pos_max.y + 6), IM_COL32(0, 0, 255, 255));
@@ -3817,6 +3829,12 @@ void ImGui::RenderTextEllipsis(ImDrawList* draw_list, const ImVec2& pos_min, con
         // We can now claim the space between pos_max.x and ellipsis_max.x
         const float text_avail_width = ImMax((ImMax(pos_max.x, ellipsis_max_x) - ellipsis_width) - pos_min.x, 1.0f);
         float text_size_clipped_x = font->CalcTextSizeA(font_size, text_avail_width, 0.0f, text, text_end_full, &text_end_ellipsis).x;
+        // Chinese UI: keep the end pointer inside the buffer we draw from. CalcTextSizeA hands out a
+        // pointer into the translated span it measured; if it ever came from another buffer, AddText
+        // below would walk past `text`.
+        if (text_end_ellipsis == NULL || reinterpret_cast<uintptr_t>(text_end_ellipsis) < reinterpret_cast<uintptr_t>(text) ||
+            reinterpret_cast<uintptr_t>(text_end_ellipsis) > reinterpret_cast<uintptr_t>(text_end_full))
+            text_end_ellipsis = text_end_full;
         while (text_end_ellipsis > text && ImCharIsBlankA(text_end_ellipsis[-1]))
         {
             // Trim trailing space before ellipsis (FIXME: Supporting non-ascii blanks would be nice, for this we need a function to backtrack in UTF-8 text)
@@ -5436,6 +5454,10 @@ void ImGui::NewFrame()
 {
     IM_ASSERT(GImGui != NULL && "No current context. Did you call ImGui::CreateContext() and ImGui::SetCurrentContext() ?");
     ImGuiContext& g = *GImGui;
+
+    // Chinese UI: a translated string stays valid for one frame. Resetting here means every pointer
+    // the text path handed out last frame may be reused, and anything used within a frame is safe.
+    ImGuiI18n_BeginFrame();
 
     // Remove pending delete hooks before frame start.
     // This deferred removal avoid issues of removal while iterating the hook vector

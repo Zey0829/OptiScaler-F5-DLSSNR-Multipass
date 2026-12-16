@@ -812,6 +812,8 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClInclude Include="dllmain.h" />
     <ClInclude Include="menu\menu_dx_base.h" />
     <ClInclude Include="menu\menu_common.h" />
+    <ClInclude Include="menu\i18n_tr.h" />
+    <ClInclude Include="include\imgui\imgui_i18n.h" />
     <ClInclude Include="menu\rml\CompactRules.h" />
     <ClInclude Include="menu\rml\CompactView.h" />
     <ClInclude Include="menu\rml\FullMenu.h" />
@@ -1237,6 +1239,7 @@ copy NUL "$(SolutionDir)x64\Release\a\!! EXTRACT ALL FILES TO GAME FOLDER !!" /Y
     <ClCompile Include="hooks\D3D11_Hooks.cpp" />
     <ClCompile Include="hooks\Vulkan_Hooks.cpp" />
     <ClCompile Include="menu\menu_common.cpp" />
+    <ClCompile Include="menu\i18n.cpp" />
     <ClCompile Include="menu\rml\CompactView.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <PreprocessorDefinitions>NOMINMAX;RMLUI_STATIC_LIB;PLUTOVG_BUILD_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions>

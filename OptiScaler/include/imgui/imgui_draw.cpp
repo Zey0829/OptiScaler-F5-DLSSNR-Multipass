@@ -35,6 +35,7 @@ Index of this file:
 #include "imgui.h"
 #ifndef IMGUI_DISABLE
 #include "imgui_internal.h"
+#include "imgui_i18n.h"   // Chinese UI translation hooks (OptiScaler/menu/i18n.cpp)
 #ifdef IMGUI_ENABLE_FREETYPE
 #include "misc/freetype/imgui_freetype.h"
 #endif
@@ -5393,6 +5394,17 @@ ImVec2 ImFont::CalcTextSizeA(float size, float max_width, float wrap_width, cons
     if (!text_end)
         text_end = text_begin + ImStrlen(text_begin); // FIXME-OPT: Need to avoid this.
 
+    // Chinese UI: measure the same translation that RenderText draws, so layout and drawing agree.
+    {
+        int translated_len = 0;
+        const char* translated = ImGuiI18n_TranslateRange(text_begin, text_end, &translated_len);
+        if (translated != text_begin)
+        {
+            text_begin = translated;
+            text_end = translated + translated_len;
+        }
+    }
+
     const float line_height = size;
     ImFontBaked* baked = GetFontBaked(size);
     const float scale = size / baked->Size;
@@ -5514,6 +5526,18 @@ void ImFont::RenderChar(ImDrawList* draw_list, float size, const ImVec2& pos, Im
 // Note: as with every ImDrawList drawing function, this expects that the font atlas texture is bound.
 void ImFont::RenderText(ImDrawList* draw_list, float size, const ImVec2& pos, ImU32 col, const ImVec4& clip_rect, const char* text_begin, const char* text_end, float wrap_width, bool cpu_fine_clip)
 {
+    // Chinese UI: draw the translated text. CalcTextSizeA translates the same span, so the size the
+    // caller reserved matches what lands on screen.
+    {
+        int translated_len = 0;
+        const char* translated = ImGuiI18n_TranslateRange(text_begin, text_end, &translated_len);
+        if (translated != text_begin)
+        {
+            text_begin = translated;
+            text_end = translated + translated_len;
+        }
+    }
+
     // Align to be pixel perfect
 begin:
     float x = IM_TRUNC(pos.x);

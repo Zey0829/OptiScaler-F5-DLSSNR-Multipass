@@ -383,6 +383,12 @@
     <ClInclude Include="menu\menu_common.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="menu\i18n_tr.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="include\imgui\imgui_i18n.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="menu\overlay_telemetry.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -1734,6 +1740,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="menu\menu_common.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="menu\i18n.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="menu\overlay_telemetry.cpp">

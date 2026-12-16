@@ -43,9 +43,11 @@ Index of this file:
 #include "imgui.h"
 #ifndef IMGUI_DISABLE
 #include "imgui_internal.h"
+#include "imgui_i18n.h"   // Chinese UI translation hooks (OptiScaler/menu/i18n.cpp)
 
 // System includes
 #include <stdint.h>     // intptr_t
+#include <string.h>     // strchr, used by the Chinese UI hook in TextV
 
 //-------------------------------------------------------------------------
 // Warnings
@@ -284,8 +286,26 @@ void ImGui::TextV(const char* fmt, va_list args)
     if (window->SkipItems)
         return;
 
+    // Chinese UI: the format string is translated before it is formatted, so %-style values keep
+    // working. The formatted result is translated as well: a translated template plus an English
+    // argument ("Status: [%s]: %s" + "Standing aside" + a reason) is only resolvable once the parts
+    // are joined, and that joined string never existed in the table.
+    fmt = ImGuiI18n_Translate(fmt);
+
     const char* text, *text_end;
     ImFormatStringToTempBufferV(&text, &text_end, fmt, args);
+
+    if (strchr(fmt, '%') != nullptr)
+    {
+        int translatedLength = 0;
+        const char* translated = ImGuiI18n_TranslateRange(text, text_end, &translatedLength);
+        if (translated != text)
+        {
+            text = translated;
+            text_end = translated + translatedLength;
+        }
+    }
+
     TextEx(text, text_end, ImGuiTextFlags_NoWidthForLargeClippedText);
 }
 
@@ -356,8 +376,24 @@ void ImGui::TextAlignedV(float align_x, float size_x, const char* fmt, va_list a
     if (window->SkipItems)
         return;
 
+    // Chinese UI: same fmt-then-result translation as TextV, so a template that is not indexed as
+    // one (or is only usable after formatting) still reaches the table through this API too.
+    fmt = ImGuiI18n_Translate(fmt);
+
     const char* text, *text_end;
     ImFormatStringToTempBufferV(&text, &text_end, fmt, args);
+
+    if (strchr(fmt, '%') != nullptr)
+    {
+        int translatedLength = 0;
+        const char* translated = ImGuiI18n_TranslateRange(text, text_end, &translatedLength);
+        if (translated != text)
+        {
+            text = translated;
+            text_end = translated + translatedLength;
+        }
+    }
+
     const ImVec2 text_size = CalcTextSize(text, text_end);
     size_x = CalcItemSize(ImVec2(size_x, 0.0f), 0.0f, text_size.y).x;
 
@@ -399,7 +435,20 @@ void ImGui::LabelTextV(const char* label, const char* fmt, va_list args)
     const float w = CalcItemWidth();
 
     const char* value_text_begin, *value_text_end;
+    fmt = ImGuiI18n_Translate(fmt);
     ImFormatStringToTempBufferV(&value_text_begin, &value_text_end, fmt, args);
+
+    if (strchr(fmt, '%') != nullptr)
+    {
+        int translatedLength = 0;
+        const char* translated = ImGuiI18n_TranslateRange(value_text_begin, value_text_end, &translatedLength);
+        if (translated != value_text_begin)
+        {
+            value_text_begin = translated;
+            value_text_end = translated + translatedLength;
+        }
+    }
+
     const ImVec2 value_size = CalcTextSize(value_text_begin, value_text_end, false);
     const ImVec2 label_size = CalcTextSize(label, NULL, true);
 
@@ -435,7 +484,20 @@ void ImGui::BulletTextV(const char* fmt, va_list args)
     const ImGuiStyle& style = g.Style;
 
     const char* text_begin, *text_end;
+    fmt = ImGuiI18n_Translate(fmt);
     ImFormatStringToTempBufferV(&text_begin, &text_end, fmt, args);
+
+    if (strchr(fmt, '%') != nullptr)
+    {
+        int translatedLength = 0;
+        const char* translated = ImGuiI18n_TranslateRange(text_begin, text_end, &translatedLength);
+        if (translated != text_begin)
+        {
+            text_begin = translated;
+            text_end = translated + translatedLength;
+        }
+    }
+
     const ImVec2 label_size = CalcTextSize(text_begin, text_end, false);
     const ImVec2 total_size = ImVec2(g.FontSize + (label_size.x > 0.0f ? (label_size.x + style.FramePadding.x * 2) : 0.0f), label_size.y);  // Empty text doesn't add padding
     ImVec2 pos = window->DC.CursorPos;

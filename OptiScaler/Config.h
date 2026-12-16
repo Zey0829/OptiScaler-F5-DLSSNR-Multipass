@@ -1187,6 +1187,10 @@ class Config
     CustomOptional<std::string, NoDefault> CompactTheme; // folder in OptiScaler\themes; none = built-in Tech
     CustomOptional<bool> ThemeFullMenu { false };        // the full menu takes the Compact view theme's colours too
     CustomOptional<std::string, NoDefault> MenuPage; // Last page open in the main window, see menu/MenuPages.h
+    // Menu language: auto and en are English, zh is Simplified Chinese (menu/i18n.cpp)
+    CustomOptional<std::string> Language { "auto" };
+    // Write untranslated menu lines to OptiScaler.missing.txt (menu/i18n.cpp)
+    CustomOptional<bool> LogMissingText { false };
     // One toast per session pointing to the Optical F5Low page, see DlssNr::UpdateF5LowHint
     CustomOptional<bool> F5LowHint { true };
     CustomOptional<bool> OverlayMenu { true };

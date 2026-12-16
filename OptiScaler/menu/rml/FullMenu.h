@@ -2,6 +2,8 @@
 
 #include "CompactView.h"
 
+#include "../i18n_tr.h"
+
 #include <imgui/imgui.h>
 #include <imgui/imgui_internal.h>
 
@@ -289,7 +291,9 @@ inline bool Header(const char* label, ImGuiTreeNodeFlags flags, bool stamped, fl
     CompactView::States states;
     states.on = open;
     states.fold = open ? 2 : 1;
-    hidden.Stamp(CompactView::Part::Head, FullRules::VisibleLabel(label), states);
+    // The stamp draws the label with RmlUi (its own text, and the theme may capitalise it), so the translation is
+    // asked for here; ImGui's hidden CollapsingHeader text never reaches the ImGui hook
+    hidden.Stamp(CompactView::Part::Head, Tr(FullRules::VisibleLabel(label).c_str()), states);
     return open;
 }
 } // namespace FullMenu

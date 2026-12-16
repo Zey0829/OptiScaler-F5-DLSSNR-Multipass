@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "../menu/i18n_tr.h"
 #include "DlssNrFeature_Vk.h"
 
 #include "DlssNr.h"
@@ -1719,7 +1720,11 @@ static bool PresetButton(const char* label, bool active, float width = 0.0f)
     }
 
     // One "###" ID for both states, so the mark appearing does not drop keyboard/gamepad focus.
-    const std::string shown = std::string(active ? kActiveMark : "") + label + "###" + label;
+    // The visible label is translated here rather than by the button: the mark and the "###" ID are
+    // part of the string handed to ImGui, and a lookup on "> High###High" matches nothing in the
+    // table. The ID stays the English label, so the button's identity does not change with the
+    // language.
+    const std::string shown = std::string(active ? kActiveMark : "") + Tr(label) + "###" + label;
     const bool pressed = Ui::Button(shown.c_str(), ImVec2(width, 0.0f), active);
 
     if (active && !themedButtons)
@@ -1760,14 +1765,16 @@ static float PresetButtonWidth()
 {
     float widest = 0.0f;
 
+    // Measured on the drawn (translated) label: the buttons now show Chinese, and sizing the row
+    // from the English names would clip the widest one.
     for (const auto& look : DlssNrLook::kLooks)
-        widest = std::max(widest, ImGui::CalcTextSize(look.name).x);
+        widest = std::max(widest, ImGui::CalcTextSize(Tr(look.name)).x);
 
     for (const char* name : PassPresetNames)
-        widest = std::max(widest, ImGui::CalcTextSize(name).x);
+        widest = std::max(widest, ImGui::CalcTextSize(Tr(name)).x);
 
     for (const auto& tier : ResolutionTiers)
-        widest = std::max(widest, ImGui::CalcTextSize(tier.name).x);
+        widest = std::max(widest, ImGui::CalcTextSize(Tr(tier.name)).x);
 
     return widest + ImGui::CalcTextSize(kActiveMark).x + Ui::ButtonWidth("");
 }
@@ -2423,9 +2430,15 @@ static void RenderRunningStatus(Config* config, const NrCommon& nr)
                 ImGui::TextColored(MenuStyle::Ok(ImVec4(0.4f, 0.9f, 0.5f, 1.0f)),
                                    "Running - %.2f ms elapsed per frame on average (%.2f to %.2f)%s",
                                    detailReuse.averageMs, detailReuse.lightMs, detailReuse.heavyMs, runSuffix);
+            else if (ms.has_value() && vulkan)
+                // Whole sentence, never "Running%s" with " natively on Vulkan" as the value: a printf
+                // argument does not go through the table, so a phrase sitting in the middle of the line
+                // is out of reach of the prefix and suffix rules and stayed English on the Vulkan route.
+                ImGui::TextColored(MenuStyle::Ok(ImVec4(0.4f, 0.9f, 0.5f, 1.0f)),
+                                   "Running natively on Vulkan - %.2f ms elapsed%s", ms.value(), runSuffix);
             else if (ms.has_value())
-                ImGui::TextColored(MenuStyle::Ok(ImVec4(0.4f, 0.9f, 0.5f, 1.0f)), "Running%s - %.2f ms elapsed%s",
-                                   vulkan ? " natively on Vulkan" : "", ms.value(), runSuffix);
+                ImGui::TextColored(MenuStyle::Ok(ImVec4(0.4f, 0.9f, 0.5f, 1.0f)), "Running - %.2f ms elapsed%s",
+                                   ms.value(), runSuffix);
             else if (vulkan)
                 // Measured but not yet read: the first few frames are still in the query ring.
                 ImGui::TextColored(MenuStyle::Ok(ImVec4(0.4f, 0.9f, 0.5f, 1.0f)),
@@ -2503,8 +2516,10 @@ static StatusLine DescribeStatusLine(const NrCommon& nr)
         return { Tone::Plain, "NR is not running. See Status & Presets." };
 
     if (ms.has_value())
-        return { Tone::Ok,
-                 std::format("Running{} - {:.2f} ms elapsed", nr.vulkan ? " natively on Vulkan" : "", ms.value()) };
+        // Whole sentences, never "Running{}" with " natively on Vulkan" as the value: the phrase is
+        // part of what the table matches, so each branch has its own sentence.
+        return { Tone::Ok, nr.vulkan ? std::format("Running natively on Vulkan - {:.2f} ms elapsed", ms.value())
+                                     : std::format("Running - {:.2f} ms elapsed", ms.value()) };
 
     return { Tone::Ok, "Running." };
 }
@@ -2699,8 +2714,10 @@ static bool RenderDetailReuseToggle(Config* config)
         int spread = (int) std::min(config->DlssNrDetailReuseSpread.value_or_default(), every);
         char autoLabel[48];
         const unsigned int autoSpread = DlssNrDetailReuse::SpreadFor(every, 0);
-        std::snprintf(autoLabel, sizeof(autoLabel), autoSpread > 1 ? "Auto (over %u frames)" : "Auto (off)",
-                      autoSpread);
+        // Built here, not by ImGui::Text, so the format string is translated before the number goes
+        // in: the table holds "Auto (over %u frames)" and never the formatted result.
+        const char* autoFormat = Tr(autoSpread > 1 ? "Auto (over %u frames)" : "Auto (off)");
+        std::snprintf(autoLabel, sizeof(autoLabel), autoFormat, autoSpread);
         const char* spreads[] = { autoLabel, "Off", "Over 2 frames", "Over 3 frames" };
         if (Ui::Combo("Smooth the model's frames", &spread, spreads, (int) every + 1))
             config->DlssNrDetailReuseSpread = (uint32_t) spread;
@@ -2772,8 +2789,8 @@ static void RenderLowLatencySection()
 {
     const auto status = native::lowlatency::GetStatus();
 
-    ImGui::TextWrapped("Low latency: %s, %s", native::lowlatency::StatusLabel(status.decision),
-                       native::lowlatency::ReasonText(status));
+    ImGui::TextWrapped("Low latency: %s, %s", Tr(native::lowlatency::StatusLabel(status.decision)),
+                       Tr(native::lowlatency::ReasonText(status)));
     HelpMarker("Keeps the game's render queue short. Which method and who makes the calls is set on the Framerate page.");
 
     if (Ui::SmallButton("Set on the Framerate page##f5lowlatency"))
@@ -5988,7 +6005,7 @@ static void RenderOutputPage(Config* config, float menuResScale, const NrCommon&
                         ImGui::TextWrapped(
                             "Direct DLSS SR is running: %ux%u to %ux%u, DLSS model %u. Picture shift: %s.",
                             direct.workW, direct.workH, direct.outW, direct.outH, direct.preset,
-                            DlssNr::SuperiorScaling::JitterWhyText(direct.jitter));
+                            Tr(DlssNr::SuperiorScaling::JitterWhyText(direct.jitter)));
                     else if (const char* why = DlssNr::SuperiorScaling::DirectSrWhyText(direct.why); *why)
                         ImGui::TextWrapped("%s", why);
                 }
@@ -7138,7 +7155,9 @@ static void DrawLeftoverFix(Config* config, const VulkanRouteState& route, const
     const Upscaler back = FeatureProvider_Vk::Off12For(route.backend);
 
     ImGui::PushStyleColor(ImGuiCol_Text, WarnAmber());
-    ImGui::TextWrapped("%s", DlssNrVulkanRoute::LeftoverLine(VulkanBackendCode(route.backend)).c_str());
+    // The format string, not the finished line: the Chinese table translates the sentence before the
+    // backend code goes in (LeftoverLine pastes it in first, which no table entry can match).
+    ImGui::TextWrapped(DlssNrVulkanRoute::LeftoverFormat(), VulkanBackendCode(route.backend));
     ImGui::PopStyleColor();
 
     const std::string label = std::string("Use the Vulkan upscaler (") + VulkanBackendCode(back) + ")##leftover" + id;

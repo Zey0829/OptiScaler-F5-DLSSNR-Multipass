@@ -6,6 +6,7 @@
 // (dlssnr/DlssNr_Menu.cpp, menu/menu_common.cpp, menu/StatusPage.cpp) reads the state and draws.
 
 #include <cstdint>
+#include <cstdio>
 #include <string>
 
 namespace DlssNrVulkanRoute
@@ -212,9 +213,19 @@ inline bool LeftoverD3D12Upscaler(bool routeOffered, bool routeOn, bool motionMo
     return routeOffered && !routeOn && !motionModeOn && dlssOn12Backend;
 }
 
+// The menu draws this as a format string (ImGui::TextWrapped takes it), so the Chinese table can hold
+// the sentence: a literal with the backend code pasted in cannot be a table key. LeftoverLine keeps the
+// same text for the host test and for any caller that wants the finished sentence.
+inline const char* LeftoverFormat()
+{
+    return "The game's upscaler runs on its D3D12 copy (%s), so Neural Rendering runs on D3D12.";
+}
+
 inline std::string LeftoverLine(const std::string& backendCode)
 {
-    return "The game's upscaler runs on its D3D12 copy (" + backendCode + "), so Neural Rendering runs on D3D12.";
+    char line[512];
+    std::snprintf(line, sizeof(line), LeftoverFormat(), backendCode.c_str());
+    return line;
 }
 
 // The route card's two rows, always shown.

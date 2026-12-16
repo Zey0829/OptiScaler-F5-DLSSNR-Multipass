@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "menu_common.h"
+#include "i18n_tr.h"
 #include "PresentRateMeter.h"
 #include "overlay_telemetry.h"
 #include "MenuPages.h"
@@ -7519,7 +7520,7 @@ void MenuCommon::RenderFramerateLowLatency(RenderMenuContext& ctx)
     else if (std::strcmp(who, "None") == 0)
         ImGui::TextUnformatted("Active: nothing makes latency calls");
     else
-        ImGui::Text("Active: %s -> %s", who, output.c_str());
+        ImGui::Text("Active: %s -> %s", Tr(who), Tr(output.c_str()));
 
     // Run for frame generation alone, the player may never have opened a page that says why
     if (status.decision == Decision::Run && status.runsFor == RunsFor::Xefg)
@@ -7534,7 +7535,7 @@ void MenuCommon::RenderFramerateLowLatency(RenderMenuContext& ctx)
                        "back to make the one in between; these calls take that latency back.");
     }
 
-    ImGui::TextWrapped("Status: [%s]: %s", StatusLabel(status.decision), ReasonText(status));
+    ImGui::TextWrapped("Status: [%s]: %s", Tr(StatusLabel(status.decision)), Tr(ReasonText(status)));
 
     if (status.offKeptForFrameGeneration)
         ImGui::TextDisabled("DLSS FG needs Reflex: the game's Reflex stays on.");
@@ -10359,7 +10360,7 @@ void MenuCommon::RenderMainMenuPages(RenderMenuContext& ctx)
                 states.indent = static_cast<int>(target) >= static_cast<int>(Page::NrF5Low) &&
                                 static_cast<int>(target) < static_cast<int>(MenuPages::kPageCount) &&
                                 MenuPages::IsNeuralRendering(target);
-                hidden.Stamp(CompactView::Part::NavRow, MenuPages::Label(target), states);
+                hidden.Stamp(CompactView::Part::NavRow, Tr(MenuPages::Label(target)), states);
             }
 
             if (page == target)
@@ -10394,7 +10395,7 @@ void MenuCommon::RenderMainMenuPages(RenderMenuContext& ctx)
                 CompactView::States states;
                 states.on = nrShownSelected;
                 states.fold = nrNodeOpen ? 2 : 1;
-                hidden.Stamp(CompactView::Part::NavRow, "Neural Rendering", states);
+                hidden.Stamp(CompactView::Part::NavRow, Tr("Neural Rendering"), states);
             }
         }
 
@@ -11211,8 +11212,8 @@ bool MenuCommon::RenderCompactView(RenderMenuContext& ctx)
     view.takeFocus = !_showMipmapCalcWindow && !_showHudlessWindow;
     view.more = compactMore;
     view.sideTitle = compactMore == More::NeuralRendering && MenuPages::IsNeuralRendering(compactPage)
-                         ? "Neural Rendering"
-                         : MenuPages::Label(compactPage);
+                         ? Tr("Neural Rendering")
+                         : Tr(MenuPages::Label(compactPage));
 
     CompactView::Actions actions;
     actions.setNr = [config](bool on) { DlssNr::SetEnabled(config, on); };
